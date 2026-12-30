@@ -70,7 +70,12 @@ export function handler(app) {
         case '/api/iphone/pair': return res.end(JSON.stringify(iphone.pair()))
         case '/api/iphone/revoke': iphone.revoke(); return res.end('{}')
         case '/api/state': await store.refreshMarket().catch(()=>{}); break
-        case '/api/save': store.save(edit.parse(input)); break
+        case '/api/save': {
+          const saved = edit.parse(input)
+          store.save(saved)
+          if (saved.type === 'accounts') await store.refreshMarket({force:true})
+          break
+        }
         case '/api/crypto': await store.refreshMarket({force:true}); break
         case '/api/nutrition': {
           if (demo) throw new Problem('Оценка КБЖУ доступна в Telegram.')

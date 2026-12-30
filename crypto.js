@@ -6,49 +6,74 @@ const USDT = {
   bsc: {contract: '0x55d398326f99059ff775485246999027b3197955', decimals: 18},
   tron: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'
 }
-async function getJSON(url, options) {
-  const response = await fetch(url, {signal: AbortSignal.timeout(15000), ...options})
+const headers = {Accept: 'application/json', 'User-Agent': 'lifetrack'}
+async function getJSON(url, options = {}) {
+  const response = await fetch(url, {
+    signal: AbortSignal.timeout(15000),
+    ...options,
+    headers: {...headers, ...options.headers}
+  })
   if (!response.ok) throw new Problem(`Не удалось получить рыночные данные (${response.status}).`, 502)
   return response.json()
 }
-async function rpc(url, method, params) {
-  const data = await getJSON(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({jsonrpc:'2.0', id:1, method, params})})
-  if (!data?.result) throw new Problem('Сеть не вернула баланс адреса.', 502)
-  return data.result
+async function tryJSON(url, options) {
+  try { return await getJSON(url, options) }
+  catch { return null }
+}
+async function rpc(urls, method, params) {
+  let last
+  for (const url of urls) {
+    try {
+      const data = await getJSON(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({jsonrpc:'2.0', id:1, method, params})})
+      if (data?.result != null) return data.result
+      last = new Problem('Сеть не вернула баланс адреса.', 502)
+    } catch (error) { last = error }
+  }
+  throw last || new Problem('Сеть не вернула баланс адреса.', 502)
 }
 function tokenCall(address) {
   return '0x70a08231' + address.replace(/^0x/, '').toLowerCase().padStart(64, '0')
 }
+function tokenUnits(raw) {
+  if (raw == null || raw === '0x' || raw === '0x0') return 0n
+  return BigInt(raw)
+}
 export async function fetchRates() {
-  const [cbr, coins] = await Promise.all([
-    getJSON('https://www.cbr-xml-daily.ru/daily_json.js'),
-    getJSON('https://api.coingecko.com/api/v3/simple/price?ids=tether,bitcoin,ethereum,tron,binancecoin&vs_currencies=rub')
+  const [cbr, coins, binance] = await Promise.all([
+    tryJSON('https://www.cbr-xml-daily.ru/daily_json.js'),
+    tryJSON('https://api.coingecko.com/api/v3/simple/price?ids=tether,bitcoin,ethereum,tron,binancecoin&vs_currencies=rub'),
+    tryJSON('https://api.binance.com/api/v3/ticker/price?symbols=%5B%22BTCUSDT%22%2C%22ETHUSDT%22%2C%22BNBUSDT%22%2C%22TRXUSDT%22%5D')
   ])
-  const usd = cbr?.Valute?.USD?.Value
-  return {
-    USD: usd || coins?.tether?.rub || 0,
-    USDT: coins?.tether?.rub || usd || 0,
-    BTC: coins?.bitcoin?.rub || 0,
-    ETH: coins?.ethereum?.rub || 0,
-    TRX: coins?.tron?.rub || 0,
-    BNB: coins?.binancecoin?.rub || 0,
+  const usd = Number(cbr?.Valute?.USD?.Value) || 0
+  const px = Object.fromEntries((Array.isArray(binance) ? binance : []).map(row => [row.symbol, Number(row.price)]))
+  const fromBinance = symbol => usd && px[symbol] ? usd * px[symbol] : 0
+  const rates = {
+    USD: usd || Number(coins?.tether?.rub) || 0,
+    USDT: Number(coins?.tether?.rub) || usd || 0,
+    BTC: Number(coins?.bitcoin?.rub) || fromBinance('BTCUSDT'),
+    ETH: Number(coins?.ethereum?.rub) || fromBinance('ETHUSDT'),
+    TRX: Number(coins?.tron?.rub) || fromBinance('TRXUSDT'),
+    BNB: Number(coins?.binancecoin?.rub) || fromBinance('BNBUSDT'),
     updated: new Date().toISOString()
   }
+  if (!rates.USDT && !rates.BTC) throw new Problem('Не удалось обновить курс. Повторите позже.', 502)
+  return rates
 }
 async function evmBalances(address) {
   const coins = []
   const chains = [
-    ['ETH', 'https://ethereum.publicnode.com', USDT.eth],
-    ['BNB', 'https://bsc-dataseed.binance.org', USDT.bsc]
+    ['ETH', ['https://ethereum.publicnode.com', 'https://eth.llamarpc.com', 'https://cloudflare-eth.com'], USDT.eth],
+    ['BNB', ['https://bsc-dataseed.binance.org', 'https://bsc.publicnode.com', 'https://bsc-dataseed1.binance.org'], USDT.bsc]
   ]
   let usdt = 0n
-  for (const [asset, url, token] of chains) {
-    const native = await rpc(url, 'eth_getBalance', [address, 'latest'])
-    const amount = fromUnits(BigInt(native), asset)
+  for (const [asset, urls, token] of chains) {
+    const native = await rpc(urls, 'eth_getBalance', [address, 'latest'])
+    const amount = fromUnits(tokenUnits(native), asset)
     if (amount !== '0') coins.push({asset, amount})
-    const raw = await rpc(url, 'eth_call', [{to: token.contract, data: tokenCall(address)}, 'latest'])
+    const raw = await rpc(urls, 'eth_call', [{to: token.contract, data: tokenCall(address)}, 'latest'])
     const diff = token.decimals - coinInfo.USDT.decimals
-    usdt += diff > 0 ? BigInt(raw) / 10n ** BigInt(diff) : BigInt(raw) * 10n ** BigInt(-diff)
+    const units = tokenUnits(raw)
+    usdt += diff > 0 ? units / 10n ** BigInt(diff) : units * 10n ** BigInt(-diff)
   }
   if (usdt > 0n) coins.push({asset:'USDT', amount: fromUnits(usdt, 'USDT')})
   return coins
@@ -76,15 +101,23 @@ export async function readAddress(address) {
 }
 export async function syncAccounts(accounts, {rates = true, addresses = true} = {}) {
   const next = normalizeAccounts(accounts)
+  let rateError = null
   if (rates) {
     try { next.rates = await fetchRates() }
-    catch { if (!next.rates.USDT) throw new Problem('Не удалось обновить курс. Повторите позже.', 502) }
+    catch (error) { rateError = error }
   }
+  let addressError = null
+  let synced = false
   if (addresses) {
-    for (const wallet of next.wallets) {
-      if (!wallet.address) continue
-      wallet.coins = (await readAddress(wallet.address)).map(coin => ({asset: coin.asset, amount: formatCoin(coin.amount)}))
-    }
+    try {
+      for (const wallet of next.wallets) {
+        if (!wallet.address) continue
+        wallet.coins = (await readAddress(wallet.address)).map(coin => ({asset: coin.asset, amount: formatCoin(coin.amount)}))
+        synced = true
+      }
+    } catch (error) { addressError = error }
   }
+  if (addressError) throw addressError
+  if (rateError && !next.rates.USDT && !synced) throw rateError instanceof Problem ? rateError : new Problem('Не удалось обновить курс. Повторите позже.', 502)
   return next
 }
