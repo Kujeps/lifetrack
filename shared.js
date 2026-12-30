@@ -445,10 +445,44 @@ export function weekComparison(days,date,settings) {
   return result
 }
 
-export function localDate(now = new Date()) {
-  return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-')
+export const fallbackZone = 'Europe/Samara'
+export const defaultAiLimit = 40
+export function validZone(zone) {
+  const value = String(zone || '').trim()
+  if (!value) return false
+  try {
+    Intl.DateTimeFormat('en-US', {timeZone: value})
+    return true
+  } catch {
+    return false
+  }
 }
-export const localTime = (now = new Date()) => now.toTimeString().slice(0, 5)
+function zonedParts(now, zone, options) {
+  return Object.fromEntries(new Intl.DateTimeFormat('en-US', {timeZone: zone, hourCycle: 'h23', ...options})
+    .formatToParts(now).filter(part => part.type !== 'literal').map(part => [part.type, part.value]))
+}
+export function localDate(now = new Date(), zone) {
+  if (!validZone(zone))
+    return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-')
+  const part = zonedParts(now, zone, {year: 'numeric', month: '2-digit', day: '2-digit'})
+  return `${part.year}-${part.month}-${part.day}`
+}
+export function localTime(now = new Date(), zone) {
+  if (!validZone(zone)) return now.toTimeString().slice(0, 5)
+  const part = zonedParts(now, zone, {hour: '2-digit', minute: '2-digit'})
+  const hour = part.hour === '24' ? '00' : String(part.hour).padStart(2, '0')
+  return `${hour}:${part.minute}`
+}
+export function localWeekday(now = new Date(), zone) {
+  if (!validZone(zone)) return now.getDay()
+  return {Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6}[zonedParts(now, zone, {weekday: 'short'}).weekday]
+}
+export function zoneList() {
+  let list
+  try { list = Intl.supportedValuesOf('timeZone') }
+  catch { list = [fallbackZone, 'Europe/Moscow'] }
+  return [...new Set(['UTC', fallbackZone, ...list])]
+}
 export const atNoon = date => new Date(`${date}T12:00:00`)
 export function shift(date, n) {
   const d = atNoon(date)

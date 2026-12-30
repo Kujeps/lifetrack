@@ -2,10 +2,17 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { extname } from 'node:path'
 import { z } from 'zod'
-import { dayKey, edit, Problem } from './store.js'
+import { edit, Problem } from './store.js'
 import { financeQuestion, localDate } from './shared.js'
 import { createQuickInput } from './iphone/access.js'
 import { createCoach } from './ai.js'
+
+function parseDate(userStore, value) {
+  const today = userStore.today ? userStore.today() : localDate()
+  const date = z.iso.date().parse(value || today)
+  if (date < '1900-01-01' || date > today) throw new Problem('Проверьте данные и длину полей.')
+  return date
+}
 
 export function telegramUser(raw, config) {
   if (!config.BOT_TOKEN || !raw) return null
@@ -74,13 +81,20 @@ export function handler(app) {
       }
       const userStore = demo || !store.forUser ? store : store.forUser(telegramId)
       const userCoach = userStore === store || userStore.userId === store.userId ? coach : createCoach(userStore, config)
-      const date = dayKey.parse(input.date || localDate())
+      const previousToday = userStore.today ? userStore.today() : localDate()
+      if ((path === '/api/timezone' || path === '/api/save') && input.timezone)
+        userStore.setTimezone(z.string().trim().min(1).max(80).parse(input.timezone))
+      if (path === '/api/timezone')
+        return res.end(JSON.stringify({...userStore.snapshot(userStore.today()), demo}))
+      let date = input.timezone && (!input.date || input.date === previousToday)
+        ? userStore.today()
+        : parseDate(userStore, input.date)
       switch(path) {
         case '/api/iphone/pair': return res.end(JSON.stringify(createQuickInput({config,store:userStore,coach:userCoach}).pair()))
         case '/api/iphone/revoke': createQuickInput({config,store:userStore,coach:userCoach}).revoke(); return res.end('{}')
         case '/api/state': await userStore.refreshMarket().catch(()=>{}); break
         case '/api/save': {
-          const saved = edit.parse(input)
+          const saved = edit.parse({...input, date})
           userStore.save(saved)
           if (saved.type === 'accounts') await userStore.refreshMarket({force:true})
           break
@@ -107,6 +121,7 @@ export function handler(app) {
           return res.end(JSON.stringify({csv:userStore.csv()}))
         default: throw new Problem('Не найдено',404)
       }
+      if (userStore.today && date > userStore.today()) date = userStore.today()
       res.end(JSON.stringify({...userStore.snapshot(date),demo}))
     } catch(e) {
       const invalid = e instanceof z.ZodError || e instanceof SyntaxError

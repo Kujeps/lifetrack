@@ -41,10 +41,11 @@ export function createQuickInput({config,store,coach},now=Date.now) {
     while(requests.length && requests[0]<=stamp-60000) requests.shift()
     if(requests.length>=10) throw new Problem('Слишком много запросов. Подожди минуту.',429)
     requests.push(stamp)
-    const date = localDate(new Date(stamp))
+    const zone = store.zone?.()
+    const date = localDate(new Date(stamp), zone)
     const answer = financeQuestion(text, store.records('day','0000-01-01','9999-12-31'), date)
     if (answer) return {id:'', message: answer}
-    const values = entries.parse(await coach.parseEntries(text,localTime(new Date(stamp))))
+    const values = entries.parse(await coach.parseEntries(text,localTime(new Date(stamp), zone)))
     requireKey(header)
     if(!values.length) throw new Problem('Не нашёл запись. Например: «Выпил 250 мл воды».')
     const id = randomUUID()

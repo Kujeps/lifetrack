@@ -8,7 +8,7 @@ import './style.css'
 import Landscape from './Landscape'
 import Finance from './Finance'
 import {HealthCards, HealthForm, HealthSettings, HealthStats, Nutrition, SleepCard, healthFields, healthTitles, readSettings} from './Health'
-import {accountGroups,accountTotal,classifyMoney,defaultAccounts,drinkExpenses,expenses,financeCatalog,formatCoin,habitCounts,normalizeAccounts,payLabels,paySource,products,walletAddresses,walletGroups} from '../shared.js'
+import {accountGroups,accountTotal,classifyMoney,defaultAccounts,drinkExpenses,expenses,fallbackZone,financeCatalog,formatCoin,habitCounts,normalizeAccounts,payLabels,paySource,products,validZone,walletAddresses,walletGroups,zoneList} from '../shared.js'
 import {activities, atNoon, monday, shift, range, total, summary, prompts, mealKeys, mealLabels, mealsFor, mealFields, stepMeals, finishWork, formatWork, openWork, startWork, workMinutes} from '../shared.js'
 
 const tg = window.Telegram?.WebApp
@@ -256,6 +256,33 @@ function ActivityInput({name,label,day}) {
   </div>
 }
 
+const zones = zoneList()
+function suggestedZone() {
+  const guess = Intl.DateTimeFormat().resolvedOptions().timeZone
+  if (validZone(guess) && zones.includes(guess)) return guess
+  if (guess === 'UTC' || guess === 'Etc/UTC') return 'UTC'
+  return zones.includes(fallbackZone) ? fallbackZone : zones[0]
+}
+function ZoneSelect({value, onChange, name='timezone'}) {
+  return <label>Часовой пояс
+    <select name={name} value={value} onChange={e=>onChange(e.target.value)} required>
+      {zones.map(zone=><option key={zone} value={zone}>{zone.replaceAll('_',' ')}</option>)}
+    </select>
+  </label>
+}
+function Onboarding({busy,error,save}) {
+  const [timezone,setTimezone] = useState(suggestedZone)
+  return <div className="start stack onboard">
+    <Sunrise size={54}/>
+    <h2>Жизнь</h2>
+    <p>Личный дневник: сон, еда, вода, тренировки и работа. Голосом или текстом можно записать траты. Здесь же финансы, цели и AI-коуч.</p>
+    <p>Эти данные видишь только ты.</p>
+    <ZoneSelect value={timezone} onChange={setTimezone}/>
+    <p>Даты, напоминания и «сегодня» будут считаться в этом поясе. Позже его можно сменить в настройках.</p>
+    {error && <p className="red">{error}</p>}
+    <button className="primary" disabled={busy} onClick={()=>save(timezone)}>Продолжить</button>
+  </div>
+}
 function IPhoneSetup() {
   const [connection,setConnection] = useState('')
   const [info,setInfo] = useState('')
@@ -351,6 +378,7 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
   const costCents = cost==='' ? null : Math.round(Number(cost)*100)
   const possibleDuplicate = day.money.some(e=>e.kind==='expense' && e.amount===costCents)
   const [settings,setSettings] = useState(state.settings.value)
+  const [timezone,setTimezone] = useState(state.needsTimezone ? suggestedZone() : state.zone)
   const [accounts,setAccounts] = useState(()=>{
     const data = normalizeAccounts(state.accounts?.value || defaultAccounts())
     return {...data, items:data.items.map(item=>({...item,balance:item.balance/100}))}
@@ -381,7 +409,7 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
       return save('day',{...day,...mealFields(details),foodNote:text,snacks:form.snacks})
     }
     if(key==='calendar') return go(date)
-    if(key==='settings') return save('settings',readSettings(settings,form))
+    if(key==='settings') return save('settings',readSettings(settings,form),timezone)
     if(key==='accounts') return save('accounts',normalizeAccounts({
       ...accounts,
       items:accounts.items.map(item=>({...item, name:item.name.trim(), balance:Math.round(Number(item.balance||0)*100)})),
@@ -443,8 +471,9 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
           </>}
         </> : key==='settings' ? <>
           {!state.demo&&<IPhoneSetup/>}
+          <ZoneSelect value={timezone} onChange={setTimezone}/>
           <label className="row spread"><Bell size={20}/>Напоминать в Telegram<input type="checkbox" checked={settings.enabled} onChange={e=>setSettings({...settings,enabled:e.target.checked})}/></label>
-          <label>Время · {state.zone}<input type="time" name="time" required defaultValue={settings.time}/></label>
+          <label>Время · {timezone}<input type="time" name="time" required defaultValue={settings.time}/></label>
           <HealthSettings settings={settings}/>
           <button type="button" className="row link" onClick={exportFile}><Download size={18}/>{state.demo?'Скачать CSV':'Отправить CSV в Telegram'}</button>
           <p>{state.demo?'Демо: данные временные, отправка сообщений выключена.':'Данные хранятся на компьютере. Для AI-ответов и распознавания голоса используется OpenRouter.'}</p>
@@ -544,7 +573,9 @@ function App() {
     lock.current = true
     setBusy(true); setError('')
     try {
-      const result = await api(path,{date:state?.date,...fields})
+      const viewingToday = !state || state.date===state.today
+      const date = path==='timezone' || (fields.timezone && viewingToday) ? undefined : state?.date
+      const result = await api(path,{date,...fields})
       if(path==='export') {
         if(result.csv) {
           const a = document.createElement('a')
@@ -583,9 +614,10 @@ function App() {
     return ()=>clearInterval(id)
   },[])
   if(!state) return <div className="start stack"><Sunrise size={54}/><h2>Жизнь</h2>{error?<><p>{error}</p><button className="link" onClick={()=>go()}>Повторить</button></>:'Загружаю дневник…'}</div>
+  if(state.needsTimezone) return <Onboarding busy={busy} error={error} save={timezone=>run('timezone',{timezone})}/>
   function navigate(i) {setTab(i);setError('');window.scrollTo(0,0)}
   const common = {state,busy,navigate,go,open:(key,index=null,kind)=>{setError('');setModal({key,index,kind})},
-    save:(type,value)=>run('save',{type,value,version:state[type].version}),
+    save:(type,value,timezone)=>run('save',{type,value,version:state[type].version,...(timezone?{timezone}:{})}),
     estimate:()=>run('nutrition',{version:state.day.version}),
     syncCrypto:()=>run('crypto'),
     ask:question=>{navigate(4);return run('ask',{question})},

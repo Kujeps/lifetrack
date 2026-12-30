@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { applyCrypto, applyPayDelta, blankDay, classifyMoney, defaultAccounts, defaultSettings, expenses, finishWork, habitCounts, localDate, localTime, looksLikeSecret, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, normalizeAccounts, payDelta, shift, sleepMinutes, startWork, total, walletAddresses, workHours } from './shared.js'
+import { applyCrypto, applyPayDelta, blankDay, classifyMoney, defaultAccounts, defaultAiLimit, defaultSettings, expenses, finishWork, habitCounts, localDate, localTime, looksLikeSecret, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, normalizeAccounts, payDelta, shift, sleepMinutes, startWork, total, validZone, walletAddresses, workHours } from './shared.js'
 import { syncAccounts } from './crypto.js'
 
 export class Problem extends Error {
@@ -86,7 +86,7 @@ const schemas = {
 }
 const defaults = { day: blankDay, goals: () => [], monthGoals: () => [], yearGoals: () => [], settings: defaultSettings, accounts: defaultAccounts }
 export const edit = z.object({
-  date: dayKey, type: z.enum(['day','goals','monthGoals','yearGoals','settings','accounts']), version: z.int().nonnegative(), value: z.unknown()
+  date: z.iso.date().refine(d => d >= '1900-01-01'), type: z.enum(['day','goals','monthGoals','yearGoals','settings','accounts']), version: z.int().nonnegative(), value: z.unknown()
 })
 const coinAmount = z.union([z.number().positive(), z.string().regex(/^\d+([.,]\d+)?$/)]).transform(value => String(value).replace(',', '.'))
 export const action = z.discriminatedUnion('kind', [
@@ -112,13 +112,19 @@ const userIdOf = value => {
 }
 const tableExists = (db, name) => !!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(name)
 const hasColumn = (db, table, column) => db.prepare(`PRAGMA table_info(${table})`).all().some(col => col.name === column)
-const scopedSchema = `CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, created INTEGER NOT NULL);
+const scopedSchema = `CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, created INTEGER NOT NULL, timezone TEXT, ai_day TEXT, ai_count INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS records(user_id TEXT NOT NULL, type TEXT, date TEXT, value TEXT, version INTEGER, PRIMARY KEY(user_id, type, date));
     CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, date TEXT, question TEXT, answer TEXT);
     CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, user_id TEXT NOT NULL, date TEXT, value TEXT, expires INTEGER);
     CREATE TABLE IF NOT EXISTS meta(user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT, PRIMARY KEY(user_id, key));
     CREATE INDEX IF NOT EXISTS chat_user ON chat(user_id, id);
     CREATE INDEX IF NOT EXISTS drafts_user ON drafts(user_id, id);`
+function ensureUserColumns(db) {
+  if (!tableExists(db, 'users')) return
+  if (!hasColumn(db, 'users', 'timezone')) db.exec('ALTER TABLE users ADD COLUMN timezone TEXT')
+  if (!hasColumn(db, 'users', 'ai_day')) db.exec('ALTER TABLE users ADD COLUMN ai_day TEXT')
+  if (!hasColumn(db, 'users', 'ai_count')) db.exec('ALTER TABLE users ADD COLUMN ai_count INTEGER NOT NULL DEFAULT 0')
+}
 
 function migrateLegacy(db, ownerId) {
   const uid = userIdOf(ownerId)
@@ -162,6 +168,7 @@ export function openStore(path, userId) {
     throw new Problem('Для переноса дневника нужен TELEGRAM_USER_ID.')
   if (userId != null && userId !== '') migrateLegacy(db, userId)
   else db.exec(scopedSchema)
+  ensureUserColumns(db)
   const goalTypes = new Set(['goals','monthGoals','yearGoals'])
   const key = (type, date) => type === 'settings' || type === 'accounts' ? '' : type === 'goals' ? monday(date) : type === 'monthGoals' ? date.slice(0,7) : type === 'yearGoals' ? date.slice(0,4) : date
   let marketQueue = Promise.resolve()
@@ -170,6 +177,24 @@ export function openStore(path, userId) {
     db.prepare('INSERT OR IGNORE INTO users(id, created) VALUES(?, ?)').run(uid, Date.now())
     const meta = key => db.prepare('SELECT value FROM meta WHERE user_id=? AND key=?').get(uid, key)?.value
     const setMeta = (key, value) => db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?,?)').run(uid, key, String(value))
+    const storedZone = () => db.prepare('SELECT timezone FROM users WHERE id=?').get(uid)?.timezone || null
+    const zone = () => validZone(storedZone()) ? storedZone() : null
+    const today = (now = new Date()) => localDate(now, zone())
+    const clock = (now = new Date()) => localTime(now, zone())
+    function setTimezone(value) {
+      const tz = String(value || '').trim()
+      if (!validZone(tz)) throw new Problem('Выберите часовой пояс.')
+      db.prepare('UPDATE users SET timezone=? WHERE id=?').run(tz, uid)
+    }
+    function takeAi(limit = defaultAiLimit) {
+      const cap = Math.max(1, Math.floor(Number(limit) || defaultAiLimit))
+      const day = today()
+      const changed = db.prepare(`UPDATE users SET
+        ai_count = CASE WHEN ai_day = ? THEN COALESCE(ai_count, 0) + 1 ELSE 1 END,
+        ai_day = ?
+        WHERE id = ? AND (ai_day IS NULL OR ai_day != ? OR COALESCE(ai_count, 0) < ?)`).run(day, day, uid, day, cap)
+      if (!changed.changes) throw new Problem('На сегодня лимит запросов к AI исчерпан. Попробуйте завтра.', 429)
+    }
     function get(type, date) {
       const row = db.prepare('SELECT * FROM records WHERE user_id=? AND type=? AND date=?').get(uid, type, key(type,date))
       if (!row) return {value:defaults[type](),version:0}
@@ -212,7 +237,8 @@ export function openStore(path, userId) {
       const start = `${date.slice(0,7)}-01`
       const end = shift(monday(date),6)
       return {
-        today: localDate(), date, time: localTime(), zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        today: today(), date, time: clock(), zone: zone() || Intl.DateTimeFormat().resolvedOptions().timeZone,
+        needsTimezone: !zone(),
         day: get('day',date), goals: get('goals',date), monthGoals: get('monthGoals',date), yearGoals: get('yearGoals',date), settings: get('settings'), accounts: get('accounts'),
         cryptoSynced: Number(meta('cryptoSync') || 0) || null,
         days: records('day','0000-01-01','9999-12-31'), weeks: records('goals',monday(start),end), history: history(30)
@@ -278,8 +304,8 @@ export function openStore(path, userId) {
               value[note] = [value[note],a.text].filter(Boolean).join('\n')
               break
             }
-            case 'work_start': Object.assign(value, startWork(value, a.time || localTime())); break
-            case 'work_end': Object.assign(value, finishWork(value, a.time || localTime())); break
+            case 'work_start': Object.assign(value, startWork(value, a.time || clock())); break
+            case 'work_end': Object.assign(value, finishWork(value, a.time || clock())); break
           }
           save({type,date,value,version})
         }
@@ -290,10 +316,11 @@ export function openStore(path, userId) {
       const rows = [['Дата','Сон в окне','Приёмы пищи','Питание','Основная тренировка','Описание тренировки','Часы','Доход ₽','Расход ₽','Операции','Сигареты','Курение','Алкоголь','Заметки','Цели недели','Цели месяца','Цели года',...Object.values(mealLabels),'Зарядка','Описание зарядки']]
       rows[0].push('Заснул','Проснулся','Сон, мин','Качество сна','Вода, мл','Вес, кг','Настроение','Энергия','Стресс','Перекусы',
         '≈ ккал','≈ Белки, г','≈ Жиры, г','≈ Углеводы, г','Стики NEO','День завершён')
-      const days = records('day','',localDate())
-      const weeks = records('goals','',localDate())
-      const months = records('monthGoals','',localDate())
-      const years = records('yearGoals','',localDate())
+      const until = today()
+      const days = records('day','',until)
+      const weeks = records('goals','',until)
+      const months = records('monthGoals','',until)
+      const years = records('yearGoals','',until)
       const yes = b => b === null ? '' : b ? 'Да' : 'Нет'
       const list = entries => entries.map(e=>`${e.time} ${e.amount} ${e.text || (e.product==='neo'?'NEO':'сиг.')}${e.cost!=null?` · ${e.cost/100} ₽${e.addExpense?' (в расходах)':''}`:''}`).join('; ')
       for (const date of [...new Set([...Object.keys(days),...Object.keys(weeks)])].sort()) {
@@ -322,7 +349,7 @@ export function openStore(path, userId) {
       const needAddresses = addresses && watched && (force || Date.now() - syncAge > 10 * 60 * 1000)
       if (!needRates && !needAddresses) return current
       const next = await syncAccounts(current.value, {rates: needRates, addresses: needAddresses})
-      if (JSON.stringify(next) !== JSON.stringify(current.value)) save({type:'accounts', date: localDate(), value: next, version: current.version})
+      if (JSON.stringify(next) !== JSON.stringify(current.value)) save({type:'accounts', date: today(), value: next, version: current.version})
       if (needAddresses) setMeta('cryptoSync', Date.now())
       return get('accounts')
     }
@@ -332,6 +359,7 @@ export function openStore(path, userId) {
       return next
     }
     return {userId: uid, get, save, snapshot, records, history, draft, getDraft, resolve, applyEntries, refreshMarket, csv, meta, setMeta,
+      zone, today, clock, setTimezone, takeAi, needsTimezone: () => !zone(),
       log: (date,q,a) => db.prepare('INSERT INTO chat(user_id, date, question, answer) VALUES(?,?,?,?)').run(uid, date, q, a),
       forUser, close: () => db.close()}
   }

@@ -1,5 +1,5 @@
 import { action, nutrition, Problem } from './store.js'
-import { classifyMoney, financeCatalog, looksLikeSecret, mealKeys, parseCrypto, paySource } from './shared.js'
+import { classifyMoney, defaultAiLimit, financeCatalog, looksLikeSecret, mealKeys, parseCrypto, paySource } from './shared.js'
 import { menuFor, monday, shift, range, summary, weekComparison } from './shared.js'
 
 function mealFrom(text) {
@@ -96,6 +96,7 @@ export function createCoach(store, config) {
   }
   async function chat(messages, json = false) {
     if (!config.OPENROUTER_API_KEY) throw new Problem('Для AI нужен ключ OpenRouter в .env.',503)
+    store.takeAi?.(config.AI_DAILY_LIMIT || defaultAiLimit)
     const models = modelChain(config)
     let lastError
     for (let i = 0; i < models.length; i++) {

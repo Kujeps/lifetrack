@@ -40,6 +40,10 @@ strong small { font-size: 17px }
 .fill { flex: 1; min-width: 0 }
 .stack { display: flex; flex-direction: column; gap: 18px }
 .start { align-items:center; margin: 25vh auto; text-align: center; max-width: 330px; padding: 20px }
+.onboard { margin: 8vh auto 40px; max-width: 420px; text-align: left }
+.onboard h2, .onboard svg { align-self: center }
+.onboard .primary { width: 100% }
+.onboard select, dialog select { width:100%; min-height:47px; margin-top:8px; border:1px solid #e8e8f0; border-radius:13px; padding:12px; background:#f6f6fa; font:inherit }
 .start svg,.brand svg,.link,.topics button { color: var(--accent) }
 .link { font-size: 14px; gap: 4px; min-height: 30px }
 .shell { width: min(1040px,93%); margin: 0 auto }

@@ -1,9 +1,20 @@
 import { setTimeout as wait } from 'node:timers/promises'
 import { readFile } from 'node:fs/promises'
-import { activities, feelings, financeCatalog, financeQuestion, localDate, localTime, mealLabels, missing, monday, payLabels, products, prompts } from './shared.js'
+import { activities, feelings, financeCatalog, financeQuestion, localDate, localTime, localWeekday, mealLabels, missing, monday, payLabels, products, prompts } from './shared.js'
 import { Problem } from './store.js'
 import { createCoach } from './ai.js'
 
+export const startGuide = `Привет! Это «Жизнь» — твой личный дневник.
+
+Дневник: сон, еда, вода, тренировки, работа и заметки за день.
+Голос: пришли голосовое или текст, например «Потратил 450 на продукты». Я покажу запись для подтверждения.
+Финансы: доходы, расходы и счета.
+Цели: на неделю, месяц и год.
+AI: разбор дня и вопросы коучу.
+
+Эти данные видишь только ты.
+
+Открой трекер и при первом входе выбери часовой пояс. Его можно сменить позже в настройках.`
 const commands = {
   start:'Открыть трекер', ai:'Разбор дня или вопрос коучу', week:'Цели недели, месяца и года',
   review:'Разбор недели', plan:'План на день', work:'Идеи для дохода', habits:'Поддержка отказа', export:'Скачать CSV',
@@ -74,7 +85,7 @@ export function createBot(store, coach, config) {
     async function exportFile() {
       const form = new FormData()
       form.set('chat_id',String(chatId))
-      form.set('document',new Blob([userStore.csv()],{type:'text/csv'}),`life-${localDate()}.csv`)
+      form.set('document',new Blob([userStore.csv()],{type:'text/csv'}),`life-${userStore.today?.() || localDate()}.csv`)
       await call('sendDocument',form)
     }
     async function sendShortcut() {
@@ -124,7 +135,8 @@ export function createBot(store, coach, config) {
       return call('editMessageText',{chat_id:fromId,message_id:msg.message_id,
         text:`${msg.text.split('\nЗаписать?')[0]}\n\n${accepted?'✓ Записано':'Отменено'}${category?' · '+category:''}${note}`})
     }
-    const date = localDate()
+    const zone = userStore.zone?.()
+    const date = localDate(new Date(), zone)
     if (msg.voice) {
       if (msg.voice.duration > 120 || msg.voice.file_size > 8e6) return send('Отправьте голосовое до двух минут и 8 МБ.')
       const {file_path} = await call('getFile',{file_id:msg.voice.file_id})
@@ -133,13 +145,13 @@ export function createBot(store, coach, config) {
       const spoken = new Date(msg.date*1000)
       const audio = Buffer.from(await res.arrayBuffer())
       const transcript = await userCoach.hear(audio)
-      if (await replyFinance(localDate(spoken), transcript)) return
-      return propose(localDate(spoken),transcript,await userCoach.parseEntries(transcript,localTime(spoken)))
+      if (await replyFinance(localDate(spoken, zone), transcript)) return
+      return propose(localDate(spoken, zone),transcript,await userCoach.parseEntries(transcript,localTime(spoken, zone)))
     }
     if (!msg.text) return send('Пришлите текст или голосовое сообщение.',keyboard)
     const [cmd,...rest] = msg.text.trim().split(/\s+/)
     switch(cmd) {
-      case '/start': return send('Привет! Это «Жизнь» — твой дневник и AI-коуч.\n\nЗаполняй день в трекере, задавай вопросы здесь или отправь голосовое: «Потратил 450 на продукты». Покажу запись для подтверждения.\n\nДля анализа записи и голосовые передаются в OpenRouter.',keyboard)
+      case '/start': return send(startGuide, keyboard)
       case '/week': {
         const block = (title, list) => `${title}\n`+(list.map(g=>`${g.done?'✓':'○'} ${g.text}`).join('\n') || 'Пока нет целей.')
         return send([block('Цели недели', userStore.get('goals',date).value), block('Цели месяца', userStore.get('monthGoals',date).value), block('Цели года', userStore.get('yearGoals',date).value)].join('\n\n'),keyboard)
@@ -149,8 +161,8 @@ export function createBot(store, coach, config) {
     }
     if (!cmd.startsWith('/')) {
       const sent = msg.date ? new Date(msg.date*1000) : new Date()
-      if (await replyFinance(localDate(sent), msg.text)) return
-      return propose(localDate(sent),msg.text,await userCoach.parseEntries(msg.text,localTime(sent)))
+      if (await replyFinance(localDate(sent, zone), msg.text)) return
+      return propose(localDate(sent, zone),msg.text,await userCoach.parseEntries(msg.text,localTime(sent, zone)))
     }
     const q = cmd === '/ai' ? rest.join(' ') || prompts.day :
       ({'/review':prompts.week,'/work':prompts.work,'/plan':prompts.plan,'/habits':prompts.habits})[cmd] || msg.text
@@ -161,17 +173,18 @@ export function createBot(store, coach, config) {
     if(notifying) return
     const {send, respond} = session(store, owner)
     const {enabled,time,weekly} = store.get('settings').value
-    const date = localDate(now)
+    const zone = store.zone?.()
+    const date = localDate(now, zone)
     notifying=true
     try {
-      if (enabled && localTime(now)===time && store.meta('reminded') !== date) {
+      if (enabled && localTime(now, zone)===time && store.meta('reminded') !== date) {
         const items = missing(store.get('day',date).value)
         if(items.length) await send(`Заполни день 🌅 Осталось: ${items.join(', ')}.`,keyboard)
         store.setMeta('reminded',date)
       }
       if (store.get('accounts').value.wallets.some(wallet => wallet.address || wallet.addresses?.length))
         await store.refreshMarket().catch(()=>{})
-      if (weekly && now.getDay()===0 && localTime(now)>='22:00' && store.meta('weekly')!==date) {
+      if (weekly && localWeekday(now, zone)===0 && localTime(now, zone)>='22:00' && store.meta('weekly')!==date) {
         const hasData = Object.keys(store.records('day',monday(date),date)).length>0
         if (!hasData || !config.OPENROUTER_API_KEY) return
         store.setMeta('weekly',date)
