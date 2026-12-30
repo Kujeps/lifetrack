@@ -10,7 +10,7 @@ import {localDate} from '../shared.js'
 import {createQuickInput} from '../iphone/access.js'
 
 function setup(t) {
-  const store=openStore(':memory:')
+  const store=openStore(':memory:', '123')
   t.after(()=>store.close())
   const config={BOT_TOKEN:'test',TELEGRAM_USER_ID:'123',WEBAPP_URL:'https://tracker.example/'}
   const coach={parseEntries:async()=>[{kind:'water',amount:250},{kind:'expense',amount:45000,text:'продукты'}]}

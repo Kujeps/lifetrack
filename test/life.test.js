@@ -10,7 +10,7 @@ import { createCoach } from '../ai.js'
 const config = {TELEGRAM_USER_ID:'123', BOT_TOKEN:'test', OPENROUTER_API_KEY:'test',WEBAPP_URL:'https://example.org'}
 const date = localDate()
 const fixture = t => {
-  const db = openStore(':memory:')
+  const db = openStore(':memory:', '123')
   t.after(()=>db.close())
   return db
 }

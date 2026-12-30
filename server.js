@@ -18,16 +18,25 @@ process.env.TZ = config.TZ || 'Europe/Samara'
 const port = demo ? 4173 : Number(config.PORT || 3180)
 const address = `http://127.0.0.1:${port}`
 mkdirSync('data',{recursive:true})
-const store = openStore(demo ? ':memory:' : 'data/life.sqlite')
-const coach = createCoach(store,config)
-const app = {store,coach,config,demo}
-const server = createServer(handler(app))
-server.listen(port,'127.0.0.1',()=>console.log(demo ? 'Демо: '+address : 'Mini App: '+address))
-const syncCrypto = () => store.refreshMarket().catch(()=>console.warn('Не удалось сверить криптосчета'))
-syncCrypto()
-setInterval(syncCrypto, 10 * 60 * 1000)
-
-let child
+const dbPath = demo ? ':memory:' : 'data/life.sqlite'
+function ownerId() {
+  return demo ? 'demo' : String(config.TELEGRAM_USER_ID || '')
+}
+let store, coach, app, child
+function startRuntime(userId) {
+  store = openStore(dbPath, userId)
+  coach = createCoach(store,config)
+  app = {store,coach,config,demo}
+  const server = createServer(handler(app))
+  server.listen(port,'127.0.0.1',()=>console.log(demo ? 'Демо: '+address : 'Mini App: '+address))
+  const syncCrypto = () => store.refreshMarket().catch(()=>console.warn('Не удалось сверить криптосчета'))
+  syncCrypto()
+  setInterval(syncCrypto, 10 * 60 * 1000)
+  if (!demo) {
+    if (config.WEBAPP_URL) connect().catch(()=>{console.error('Проверьте WEBAPP_URL');process.exit(1)})
+    else tunnel()
+  }
+}
 process.on('exit',()=>child?.kill())
 for (const signal of ['SIGTERM','SIGINT']) process.on(signal,()=>process.exit())
 function tunnel() {
@@ -103,7 +112,16 @@ async function connect() {
   },10000)
   await activate()
 }
-if (!demo) {
-  if (config.WEBAPP_URL) connect().catch(()=>{console.error('Проверьте WEBAPP_URL');process.exit(1)})
-  else tunnel()
+if (demo) startRuntime('demo')
+else if (/^\d+$/.test(ownerId())) startRuntime(ownerId())
+else {
+  console.log('Ожидаю TELEGRAM_USER_ID в .env')
+  const waitOwner = setInterval(()=>{
+    const env = readConfig()
+    config.TELEGRAM_USER_ID = env.TELEGRAM_USER_ID
+    if (/^\d+$/.test(ownerId())) {
+      clearInterval(waitOwner)
+      startRuntime(ownerId())
+    }
+  },3000)
 }

@@ -8,7 +8,7 @@ import {blankDay,defaultSettings,expenses,habitCosts,habitCounts,missing,shift,s
 const date = '2026-01-04'
 const config = {BOT_TOKEN:'test',TELEGRAM_USER_ID:'123',OPENROUTER_API_KEY:'test'}
 function fixture(t) {
-  const db = openStore(':memory:')
+  const db = openStore(':memory:', '123')
   t.after(()=>db.close())
   function write(fields,estimate) {
     const {version,value}=db.get('day',date)

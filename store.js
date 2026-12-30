@@ -105,180 +105,237 @@ export const action = z.discriminatedUnion('kind', [
   z.object({kind:z.literal('crypto_sync')})
 ])
 
-export function openStore(path) {
+const userIdOf = value => {
+  const id = String(value ?? '').trim()
+  if (!id) throw new Problem('Нужен идентификатор пользователя.')
+  return id
+}
+const tableExists = (db, name) => !!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(name)
+const hasColumn = (db, table, column) => db.prepare(`PRAGMA table_info(${table})`).all().some(col => col.name === column)
+const scopedSchema = `CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS records(user_id TEXT NOT NULL, type TEXT, date TEXT, value TEXT, version INTEGER, PRIMARY KEY(user_id, type, date));
+    CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, date TEXT, question TEXT, answer TEXT);
+    CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, user_id TEXT NOT NULL, date TEXT, value TEXT, expires INTEGER);
+    CREATE TABLE IF NOT EXISTS meta(user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT, PRIMARY KEY(user_id, key));
+    CREATE INDEX IF NOT EXISTS chat_user ON chat(user_id, id);
+    CREATE INDEX IF NOT EXISTS drafts_user ON drafts(user_id, id);`
+
+function migrateLegacy(db, ownerId) {
+  const uid = userIdOf(ownerId)
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    db.exec('CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, created INTEGER NOT NULL)')
+    if (tableExists(db, 'records') && !hasColumn(db, 'records', 'user_id')) {
+      db.exec(`CREATE TABLE records_migrated(user_id TEXT NOT NULL, type TEXT, date TEXT, value TEXT, version INTEGER, PRIMARY KEY(user_id, type, date))`)
+      db.prepare('INSERT INTO records_migrated(user_id, type, date, value, version) SELECT ?, type, date, value, version FROM records').run(uid)
+      db.exec('DROP TABLE records; ALTER TABLE records_migrated RENAME TO records;')
+    }
+    if (tableExists(db, 'chat') && !hasColumn(db, 'chat', 'user_id')) {
+      db.exec('CREATE TABLE chat_migrated(id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, date TEXT, question TEXT, answer TEXT)')
+      db.prepare('INSERT INTO chat_migrated(id, user_id, date, question, answer) SELECT id, ?, date, question, answer FROM chat').run(uid)
+      db.exec('DROP TABLE chat; ALTER TABLE chat_migrated RENAME TO chat;')
+    }
+    if (tableExists(db, 'drafts') && !hasColumn(db, 'drafts', 'user_id')) {
+      db.exec('CREATE TABLE drafts_migrated(id TEXT PRIMARY KEY, user_id TEXT NOT NULL, date TEXT, value TEXT, expires INTEGER)')
+      db.prepare('INSERT INTO drafts_migrated(id, user_id, date, value, expires) SELECT id, ?, date, value, expires FROM drafts').run(uid)
+      db.exec('DROP TABLE drafts; ALTER TABLE drafts_migrated RENAME TO drafts;')
+    }
+    if (tableExists(db, 'meta') && !hasColumn(db, 'meta', 'user_id')) {
+      db.exec('CREATE TABLE meta_migrated(user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT, PRIMARY KEY(user_id, key))')
+      db.prepare('INSERT INTO meta_migrated(user_id, key, value) SELECT ?, key, value FROM meta').run(uid)
+      db.exec('DROP TABLE meta; ALTER TABLE meta_migrated RENAME TO meta;')
+    }
+    db.exec(scopedSchema)
+    db.prepare('INSERT OR IGNORE INTO users(id, created) VALUES(?, ?)').run(uid, Date.now())
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+export function openStore(path, userId) {
   const db = new DatabaseSync(path)
-  db.exec(`PRAGMA journal_mode=WAL;
-    CREATE TABLE IF NOT EXISTS records(type TEXT, date TEXT, value TEXT, version INTEGER, PRIMARY KEY(type,date));
-    CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY, date TEXT, question TEXT, answer TEXT);
-    CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, date TEXT, value TEXT, expires INTEGER);
-    CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);`)
-  const meta = key => db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value
-  const setMeta = (key, value) => db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(key,String(value))
+  db.exec('PRAGMA journal_mode=WAL;')
+  const legacy = tableExists(db, 'records') && !hasColumn(db, 'records', 'user_id')
+  if (legacy && (userId == null || userId === ''))
+    throw new Problem('Для переноса дневника нужен TELEGRAM_USER_ID.')
+  if (userId != null && userId !== '') migrateLegacy(db, userId)
+  else db.exec(scopedSchema)
   const goalTypes = new Set(['goals','monthGoals','yearGoals'])
   const key = (type, date) => type === 'settings' || type === 'accounts' ? '' : type === 'goals' ? monday(date) : type === 'monthGoals' ? date.slice(0,7) : type === 'yearGoals' ? date.slice(0,4) : date
-  function get(type, date) {
-    const row = db.prepare('SELECT * FROM records WHERE type=? AND date=?').get(type, key(type,date))
-    if (!row) return {value:defaults[type](),version:0}
-    const value = JSON.parse(row.value)
-    const merged = goalTypes.has(type) ? value : type==='accounts' ? normalizeAccounts(value) : {...defaults[type](),...value}
-    if (type==='day' && Array.isArray(merged.money)) merged.money = merged.money.map(classifyMoney)
-    return {value:merged,version:row.version}
-  }
-  function save({type, date, value, version}, estimate) {
-    const data = schemas[type].parse(type==='accounts' ? normalizeAccounts(value) : value)
-    const old = get(type,date)
-    if (old.version !== version) throw new Problem('Данные уже изменились. Обновите экран и повторите ввод.',409)
-    if (type==='day') {
-      const sameMenu = JSON.stringify(menuFor(old.value))===JSON.stringify(menuFor(data))
-      data.nutrition = estimate ? nutrition.parse(estimate) : sameMenu ? old.value.nutrition : null
-      data.money = data.money.map(classifyMoney)
-      if (data.work?.length) {
-        data.hours = workHours(data)
-        data.hoursLogged = true
-      }
-    }
-    db.prepare('INSERT OR REPLACE INTO records VALUES (?,?,?,?)').run(type,key(type,date),JSON.stringify(data),version+1)
-    if (type==='day') {
-      const accounts = get('accounts')
-      const next = applyPayDelta(accounts.value, payDelta(old.value.money), payDelta(data.money))
-      if (JSON.stringify(next.items) !== JSON.stringify(accounts.value.items))
-        db.prepare('INSERT OR REPLACE INTO records VALUES (?,?,?,?)').run('accounts','',JSON.stringify(next),accounts.version+1)
-    }
-  }
-  function records(type, start, end) {
-    const rows = db.prepare('SELECT date,value FROM records WHERE type=? AND date BETWEEN ? AND ? ORDER BY date').all(type,start,end)
-    return Object.fromEntries(rows.map(r => {
-      const value = JSON.parse(r.value)
-      if (type==='day' && Array.isArray(value.money)) value.money = value.money.map(classifyMoney)
-      return [r.date, value]
-    }))
-  }
-  const history = limit => db.prepare('SELECT * FROM chat ORDER BY id DESC LIMIT ?').all(limit).reverse()
-  function snapshot(date) {
-    const start = `${date.slice(0,7)}-01`
-    const end = shift(monday(date),6)
-    return {
-      today: localDate(), date, time: localTime(), zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      day: get('day',date), goals: get('goals',date), monthGoals: get('monthGoals',date), yearGoals: get('yearGoals',date), settings: get('settings'), accounts: get('accounts'),
-      cryptoSynced: Number(meta('cryptoSync') || 0) || null,
-      days: records('day','0000-01-01','9999-12-31'), weeks: records('goals',monday(start),end), history: history(30)
-    }
-  }
-  function draft(date, value) {
-    const id = randomUUID()
-    db.prepare('DELETE FROM drafts WHERE expires<=?').run(Date.now())
-    db.prepare('INSERT INTO drafts VALUES(?,?,?,?)').run(id,date,JSON.stringify(action.parse(value)),Date.now()+1800000)
-    return id
-  }
-  function getDraft(id) {
-    const row = db.prepare('SELECT value FROM drafts WHERE id=? AND expires>?').get(id, Date.now())
-    return row ? JSON.parse(row.value) : null
-  }
-  function resolve(id, accept, category) {
-    const row = db.prepare('SELECT * FROM drafts WHERE id=? AND expires>?').get(id,Date.now())
-    if (!row) throw new Problem('Запись уже обработана или истекло время подтверждения.')
-    applyEntries(row.date,accept?[JSON.parse(row.value)]:[],id,category)
-  }
-  function applyEntries(date, entries, draftId, category) {
-    db.exec('BEGIN IMMEDIATE')
-    try {
-      if (draftId && !db.prepare('DELETE FROM drafts WHERE id=?').run(draftId).changes)
-        throw new Problem('Запись уже обработана.')
-      for (const entry of entries) {
-        const a = action.parse(entry)
-        if (a.kind.startsWith('crypto_')) {
-          const current = get('accounts')
-          let applied
-          try { applied = applyCrypto(current.value, a) }
-          catch (e) { throw new Problem(e.message) }
-          save({type:'accounts', date, value: applied.accounts, version: current.version})
-          if (applied.money) {
-            const day = get('day', date)
-            day.value.money.push(classifyMoney(applied.money))
-            save({type:'day', date, value: day.value, version: day.version})
-          }
-          continue
-        }
-        const type = a.kind === 'goal' ? 'goals' : 'day'
-        const {value, version} = get(type,date)
-        switch (a.kind) {
-          case 'goal':
-            if (value.length >= 5) throw new Problem('На этой неделе уже 5 целей.')
-            value.push({text:a.text,done:false}); break
-          case 'income': case 'expense': value.money.push(classifyMoney(category?{...a,category,subcategory:undefined}:a)); break
-          case 'drink': value.drinks.push(a); break
-          case 'smoke': value.smoking.push(a); break
-          case 'water': value.water = (value.water??0)+a.amount; break
-          case 'weight': case 'mood': case 'energy': case 'stress': case 'sleepQuality':
-            value[a.kind] = a.amount; break
-          case 'bedtime': case 'wake': value[a.kind] = a.time; break
-          case 'breakfast': case 'lunch': case 'dinner':
-            value.mealDetails = mealsFor(value)
-            value.mealDetails[a.kind] = [value.mealDetails[a.kind],a.text].filter(Boolean).join(', ')
-            break
-          case 'snacks': value.snacks = [value.snacks,a.text].filter(Boolean).join(', '); break
-          case 'note': value.notes = [value.notes,a.text].filter(Boolean).join('\n'); break
-          case 'warmup': case 'workout': {
-            const note = `${a.kind}Note`
-            value[a.kind] = true
-            value[note] = [value[note],a.text].filter(Boolean).join('\n')
-            break
-          }
-          case 'work_start': Object.assign(value, startWork(value, a.time || localTime())); break
-          case 'work_end': Object.assign(value, finishWork(value, a.time || localTime())); break
-        }
-        save({type,date,value,version})
-      }
-      db.exec('COMMIT')
-    } catch (e) { db.exec('ROLLBACK'); throw e }
-  }
-  function csv() {
-    const rows = [['Дата','Сон в окне','Приёмы пищи','Питание','Основная тренировка','Описание тренировки','Часы','Доход ₽','Расход ₽','Операции','Сигареты','Курение','Алкоголь','Заметки','Цели недели','Цели месяца','Цели года',...Object.values(mealLabels),'Зарядка','Описание зарядки']]
-    rows[0].push('Заснул','Проснулся','Сон, мин','Качество сна','Вода, мл','Вес, кг','Настроение','Энергия','Стресс','Перекусы',
-      '≈ ккал','≈ Белки, г','≈ Жиры, г','≈ Углеводы, г','Стики NEO','День завершён')
-    const days = records('day','',localDate())
-    const weeks = records('goals','',localDate())
-    const months = records('monthGoals','',localDate())
-    const years = records('yearGoals','',localDate())
-    const yes = b => b === null ? '' : b ? 'Да' : 'Нет'
-    const list = entries => entries.map(e=>`${e.time} ${e.amount} ${e.text || (e.product==='neo'?'NEO':'сиг.')}${e.cost!=null?` · ${e.cost/100} ₽${e.addExpense?' (в расходах)':''}`:''}`).join('; ')
-    for (const date of [...new Set([...Object.keys(days),...Object.keys(weeks)])].sort()) {
-      const d = days[date]
-      const goals = (weeks[monday(date)] || []).map(g => `${g.done ? '✓':'○'} ${g.text}`).join('; ')
-      const monthGoals = (months[date.slice(0,7)] || []).map(g => `${g.done ? '✓':'○'} ${g.text}`).join('; ')
-      const yearGoals = (years[date.slice(0,4)] || []).map(g => `${g.done ? '✓':'○'} ${g.text}`).join('; ')
-      const counts = habitCounts(d)
-      const cells = d ? [yes(d.sleep),d.meals||d.closed?d.meals:'',d.foodNote,yes(d.workout),d.workoutNote,d.hours,
-        total(d.money,'income')/100,expenses(d)/100,
-        d.money.map(e=>`${e.kind==='income'?'Доход':'Расход'} ${e.amount/100} ${e.category||''} ${e.subcategory||''} ${e.text}`).join('; '),
-        counts[1],list(d.smoking),list(d.drinks),d.notes] : Array(13).fill('')
-      rows.push([date,...cells,goals,monthGoals,yearGoals,...mealKeys.map(k=>d?.mealDetails?.[k]===''?'Да':d?.mealDetails?.[k]??''),
-        yes(d?.warmup??null),d?.warmupNote??'',d?.bedtime,d?.wake,d&&sleepMinutes(d),d?.sleepQuality,d?.water,d?.weight,
-        d?.mood,d?.energy,d?.stress,d?.snacks,d?.nutrition?.kcal,d?.nutrition?.protein,d?.nutrition?.fat,d?.nutrition?.carbs,counts[0],d?yes(!!d.closed):''])
-    }
-    const cell = s => `"${/^\s*[+=@-]/.test(s) ? "'" : ''}${String(s??'').replaceAll('"','""')}"`
-    return '\ufeff'+rows.map(row=>row.map(cell).join(';')).join('\r\n')
-  }
   let marketQueue = Promise.resolve()
-  async function refreshMarketNow({addresses = true, force = false} = {}) {
-    const current = get('accounts')
-    const age = current.value.rates?.updated ? Date.now() - Date.parse(current.value.rates.updated) : Infinity
-    const watched = current.value.wallets.some(wallet => walletAddresses(wallet).length)
-    const syncAge = Number(meta('cryptoSync') || 0)
-    const needRates = force || age > 30 * 60 * 1000
-    const needAddresses = addresses && watched && (force || Date.now() - syncAge > 10 * 60 * 1000)
-    if (!needRates && !needAddresses) return current
-    const next = await syncAccounts(current.value, {rates: needRates, addresses: needAddresses})
-    if (JSON.stringify(next) !== JSON.stringify(current.value)) save({type:'accounts', date: localDate(), value: next, version: current.version})
-    if (needAddresses) setMeta('cryptoSync', Date.now())
-    return get('accounts')
+  function forUser(id) {
+    const uid = userIdOf(id)
+    db.prepare('INSERT OR IGNORE INTO users(id, created) VALUES(?, ?)').run(uid, Date.now())
+    const meta = key => db.prepare('SELECT value FROM meta WHERE user_id=? AND key=?').get(uid, key)?.value
+    const setMeta = (key, value) => db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?,?)').run(uid, key, String(value))
+    function get(type, date) {
+      const row = db.prepare('SELECT * FROM records WHERE user_id=? AND type=? AND date=?').get(uid, type, key(type,date))
+      if (!row) return {value:defaults[type](),version:0}
+      const value = JSON.parse(row.value)
+      const merged = goalTypes.has(type) ? value : type==='accounts' ? normalizeAccounts(value) : {...defaults[type](),...value}
+      if (type==='day' && Array.isArray(merged.money)) merged.money = merged.money.map(classifyMoney)
+      return {value:merged,version:row.version}
+    }
+    function save({type, date, value, version}, estimate) {
+      const data = schemas[type].parse(type==='accounts' ? normalizeAccounts(value) : value)
+      const old = get(type,date)
+      if (old.version !== version) throw new Problem('Данные уже изменились. Обновите экран и повторите ввод.',409)
+      if (type==='day') {
+        const sameMenu = JSON.stringify(menuFor(old.value))===JSON.stringify(menuFor(data))
+        data.nutrition = estimate ? nutrition.parse(estimate) : sameMenu ? old.value.nutrition : null
+        data.money = data.money.map(classifyMoney)
+        if (data.work?.length) {
+          data.hours = workHours(data)
+          data.hoursLogged = true
+        }
+      }
+      db.prepare('INSERT OR REPLACE INTO records VALUES (?,?,?,?,?)').run(uid, type, key(type,date), JSON.stringify(data), version+1)
+      if (type==='day') {
+        const accounts = get('accounts')
+        const next = applyPayDelta(accounts.value, payDelta(old.value.money), payDelta(data.money))
+        if (JSON.stringify(next.items) !== JSON.stringify(accounts.value.items))
+          db.prepare('INSERT OR REPLACE INTO records VALUES (?,?,?,?,?)').run(uid, 'accounts', '', JSON.stringify(next), accounts.version+1)
+      }
+    }
+    function records(type, start, end) {
+      const rows = db.prepare('SELECT date,value FROM records WHERE user_id=? AND type=? AND date BETWEEN ? AND ? ORDER BY date').all(uid, type, start, end)
+      return Object.fromEntries(rows.map(r => {
+        const value = JSON.parse(r.value)
+        if (type==='day' && Array.isArray(value.money)) value.money = value.money.map(classifyMoney)
+        return [r.date, value]
+      }))
+    }
+    const history = limit => db.prepare('SELECT * FROM chat WHERE user_id=? ORDER BY id DESC LIMIT ?').all(uid, limit).reverse()
+    function snapshot(date) {
+      const start = `${date.slice(0,7)}-01`
+      const end = shift(monday(date),6)
+      return {
+        today: localDate(), date, time: localTime(), zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        day: get('day',date), goals: get('goals',date), monthGoals: get('monthGoals',date), yearGoals: get('yearGoals',date), settings: get('settings'), accounts: get('accounts'),
+        cryptoSynced: Number(meta('cryptoSync') || 0) || null,
+        days: records('day','0000-01-01','9999-12-31'), weeks: records('goals',monday(start),end), history: history(30)
+      }
+    }
+    function draft(date, value) {
+      const draftId = randomUUID()
+      db.prepare('DELETE FROM drafts WHERE expires<=?').run(Date.now())
+      db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)').run(draftId, uid, date, JSON.stringify(action.parse(value)), Date.now()+1800000)
+      return draftId
+    }
+    function getDraft(draftId) {
+      const row = db.prepare('SELECT value FROM drafts WHERE id=? AND user_id=? AND expires>?').get(draftId, uid, Date.now())
+      return row ? JSON.parse(row.value) : null
+    }
+    function resolve(draftId, accept, category) {
+      const row = db.prepare('SELECT * FROM drafts WHERE id=? AND user_id=? AND expires>?').get(draftId, uid, Date.now())
+      if (!row) throw new Problem('Запись уже обработана или истекло время подтверждения.')
+      applyEntries(row.date, accept?[JSON.parse(row.value)]:[], draftId, category)
+    }
+    function applyEntries(date, entries, draftId, category) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        if (draftId && !db.prepare('DELETE FROM drafts WHERE id=? AND user_id=?').run(draftId, uid).changes)
+          throw new Problem('Запись уже обработана.')
+        for (const entry of entries) {
+          const a = action.parse(entry)
+          if (a.kind.startsWith('crypto_')) {
+            const current = get('accounts')
+            let applied
+            try { applied = applyCrypto(current.value, a) }
+            catch (e) { throw new Problem(e.message) }
+            save({type:'accounts', date, value: applied.accounts, version: current.version})
+            if (applied.money) {
+              const day = get('day', date)
+              day.value.money.push(classifyMoney(applied.money))
+              save({type:'day', date, value: day.value, version: day.version})
+            }
+            continue
+          }
+          const type = a.kind === 'goal' ? 'goals' : 'day'
+          const {value, version} = get(type,date)
+          switch (a.kind) {
+            case 'goal':
+              if (value.length >= 5) throw new Problem('На этой неделе уже 5 целей.')
+              value.push({text:a.text,done:false}); break
+            case 'income': case 'expense': value.money.push(classifyMoney(category?{...a,category,subcategory:undefined}:a)); break
+            case 'drink': value.drinks.push(a); break
+            case 'smoke': value.smoking.push(a); break
+            case 'water': value.water = (value.water??0)+a.amount; break
+            case 'weight': case 'mood': case 'energy': case 'stress': case 'sleepQuality':
+              value[a.kind] = a.amount; break
+            case 'bedtime': case 'wake': value[a.kind] = a.time; break
+            case 'breakfast': case 'lunch': case 'dinner':
+              value.mealDetails = mealsFor(value)
+              value.mealDetails[a.kind] = [value.mealDetails[a.kind],a.text].filter(Boolean).join(', ')
+              break
+            case 'snacks': value.snacks = [value.snacks,a.text].filter(Boolean).join(', '); break
+            case 'note': value.notes = [value.notes,a.text].filter(Boolean).join('\n'); break
+            case 'warmup': case 'workout': {
+              const note = `${a.kind}Note`
+              value[a.kind] = true
+              value[note] = [value[note],a.text].filter(Boolean).join('\n')
+              break
+            }
+            case 'work_start': Object.assign(value, startWork(value, a.time || localTime())); break
+            case 'work_end': Object.assign(value, finishWork(value, a.time || localTime())); break
+          }
+          save({type,date,value,version})
+        }
+        db.exec('COMMIT')
+      } catch (e) { db.exec('ROLLBACK'); throw e }
+    }
+    function csv() {
+      const rows = [['Дата','Сон в окне','Приёмы пищи','Питание','Основная тренировка','Описание тренировки','Часы','Доход ₽','Расход ₽','Операции','Сигареты','Курение','Алкоголь','Заметки','Цели недели','Цели месяца','Цели года',...Object.values(mealLabels),'Зарядка','Описание зарядки']]
+      rows[0].push('Заснул','Проснулся','Сон, мин','Качество сна','Вода, мл','Вес, кг','Настроение','Энергия','Стресс','Перекусы',
+        '≈ ккал','≈ Белки, г','≈ Жиры, г','≈ Углеводы, г','Стики NEO','День завершён')
+      const days = records('day','',localDate())
+      const weeks = records('goals','',localDate())
+      const months = records('monthGoals','',localDate())
+      const years = records('yearGoals','',localDate())
+      const yes = b => b === null ? '' : b ? 'Да' : 'Нет'
+      const list = entries => entries.map(e=>`${e.time} ${e.amount} ${e.text || (e.product==='neo'?'NEO':'сиг.')}${e.cost!=null?` · ${e.cost/100} ₽${e.addExpense?' (в расходах)':''}`:''}`).join('; ')
+      for (const date of [...new Set([...Object.keys(days),...Object.keys(weeks)])].sort()) {
+        const d = days[date]
+        const goals = (weeks[monday(date)] || []).map(g => `${g.done ? '✓':'○'} ${g.text}`).join('; ')
+        const monthGoals = (months[date.slice(0,7)] || []).map(g => `${g.done ? '✓':'○'} ${g.text}`).join('; ')
+        const yearGoals = (years[date.slice(0,4)] || []).map(g => `${g.done ? '✓':'○'} ${g.text}`).join('; ')
+        const counts = habitCounts(d)
+        const cells = d ? [yes(d.sleep),d.meals||d.closed?d.meals:'',d.foodNote,yes(d.workout),d.workoutNote,d.hours,
+          total(d.money,'income')/100,expenses(d)/100,
+          d.money.map(e=>`${e.kind==='income'?'Доход':'Расход'} ${e.amount/100} ${e.category||''} ${e.subcategory||''} ${e.text}`).join('; '),
+          counts[1],list(d.smoking),list(d.drinks),d.notes] : Array(13).fill('')
+        rows.push([date,...cells,goals,monthGoals,yearGoals,...mealKeys.map(k=>d?.mealDetails?.[k]===''?'Да':d?.mealDetails?.[k]??''),
+          yes(d?.warmup??null),d?.warmupNote??'',d?.bedtime,d?.wake,d&&sleepMinutes(d),d?.sleepQuality,d?.water,d?.weight,
+          d?.mood,d?.energy,d?.stress,d?.snacks,d?.nutrition?.kcal,d?.nutrition?.protein,d?.nutrition?.fat,d?.nutrition?.carbs,counts[0],d?yes(!!d.closed):''])
+      }
+      const cell = s => `"${/^\s*[+=@-]/.test(s) ? "'" : ''}${String(s??'').replaceAll('"','""')}"`
+      return '\ufeff'+rows.map(row=>row.map(cell).join(';')).join('\r\n')
+    }
+    async function refreshMarketNow({addresses = true, force = false} = {}) {
+      const current = get('accounts')
+      const age = current.value.rates?.updated ? Date.now() - Date.parse(current.value.rates.updated) : Infinity
+      const watched = current.value.wallets.some(wallet => walletAddresses(wallet).length)
+      const syncAge = Number(meta('cryptoSync') || 0)
+      const needRates = force || age > 30 * 60 * 1000
+      const needAddresses = addresses && watched && (force || Date.now() - syncAge > 10 * 60 * 1000)
+      if (!needRates && !needAddresses) return current
+      const next = await syncAccounts(current.value, {rates: needRates, addresses: needAddresses})
+      if (JSON.stringify(next) !== JSON.stringify(current.value)) save({type:'accounts', date: localDate(), value: next, version: current.version})
+      if (needAddresses) setMeta('cryptoSync', Date.now())
+      return get('accounts')
+    }
+    function refreshMarket(options) {
+      const next = marketQueue.then(() => refreshMarketNow(options), () => refreshMarketNow(options))
+      marketQueue = next.catch(() => {})
+      return next
+    }
+    return {userId: uid, get, save, snapshot, records, history, draft, getDraft, resolve, applyEntries, refreshMarket, csv, meta, setMeta,
+      log: (date,q,a) => db.prepare('INSERT INTO chat(user_id, date, question, answer) VALUES(?,?,?,?)').run(uid, date, q, a),
+      forUser, close: () => db.close()}
   }
-  function refreshMarket(options) {
-    const next = marketQueue.then(() => refreshMarketNow(options), () => refreshMarketNow(options))
-    marketQueue = next.catch(() => {})
-    return next
-  }
-  return {get,save,snapshot,records,history,draft,getDraft,resolve,applyEntries,refreshMarket,csv,meta,setMeta,
-    log: (date,q,a) => db.prepare('INSERT INTO chat(date,question,answer) VALUES(?,?,?)').run(date,q,a),
-    close: () => db.close()}
+  const close = () => db.close()
+  if (userId == null || userId === '') return {forUser, close}
+  return forUser(userId)
 }
