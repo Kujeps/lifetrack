@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react'
-import {ArrowDownRight, ArrowUpRight, Plus, Search, Wallet} from 'lucide-react'
-import {accountGroups, accountTotal, financeBounds, financeRows, financeSeries, financeTotals, financeTree, formatCoin, ledger, sortFinance, walletGroups, walletTotal} from '../shared.js'
+import {ArrowDownRight, ArrowUpRight, Plus, Search, Wallet, X} from 'lucide-react'
+import {accountGroups, accountTotal, financeBounds, financeRows, financeSeries, financeTotals, financeTree, formatCoin, ledger, sortFinance, walletAddresses, walletGroups, walletTotal} from '../shared.js'
 
 const rub = n => `${(n / 100).toLocaleString('ru')} ₽`
 const periods = [['week', 'Неделя'], ['month', 'Месяц'], ['year', 'Год'], ['all', 'Всё']]
@@ -38,6 +38,7 @@ export default function Finance({state, openOn, open, busy, syncCrypto}) {
   const [category, setCategory] = useState('')
   const [subcategory, setSubcategory] = useState('')
   const [groupKind, setGroupKind] = useState('expense')
+  const [picked, setPicked] = useState(null)
   const bounds = financeBounds(period, state.date, state.today)
   const all = useMemo(() => ledger(state.days), [state.days])
   const current = financeRows(all, bounds.start, bounds.end)
@@ -60,6 +61,17 @@ export default function Finance({state, openOn, open, busy, syncCrypto}) {
   const wallets = accountGroups(state.accounts?.value)
   const crypto = walletGroups(state.accounts?.value)
   const rates = state.accounts?.value?.rates || {}
+  const tiles = [
+    ...wallets.flatMap(group => [
+      {id: group.id, kind: 'rub', name: group.id === 'card' ? 'На карте' : group.name, hint: group.id === 'cash' ? 'Наличные' : group.id === 'card' ? 'Карта' : 'Счёт', total: group.balance, item: group},
+      ...group.children.map(child => ({id: child.id, kind: 'rub', name: child.name, hint: 'Накопительный', total: child.balance, item: child}))
+    ]),
+    ...crypto.flatMap(group => [
+      {id: group.id, kind: 'crypto', name: group.name, hint: group.coins?.length ? group.coins.map(coin => `${formatCoin(coin.amount)} ${coin.asset}`).join(' · ') : 'Криптосчёт', total: walletTotal(group, rates), item: group},
+      ...group.children.map(child => ({id: child.id, kind: 'crypto', name: child.name, hint: child.coins?.length ? child.coins.map(coin => `${formatCoin(coin.amount)} ${coin.asset}`).join(' · ') : 'Криптосчёт', total: walletTotal(child, rates), item: child}))
+    ])
+  ]
+  const detail = tiles.find(tile => tile.id === picked)
 
   return <div className="stack financePage">
     <div className="row spread">
@@ -75,23 +87,27 @@ export default function Finance({state, openOn, open, busy, syncCrypto}) {
         </div>
       </div>
       <strong className={wealth < 0 ? 'red' : 'teal'}>{rub(wealth)}</strong>
-      {wallets.map(group => <div className="wealthGroup" key={group.id}>
-        <div className="row spread"><span>{group.name}</span><b>{rub(group.total)}</b></div>
-        {group.children.length > 0 && <>
-          <div className="row spread wealthChild"><span>На карте</span><small>{rub(group.balance)}</small></div>
-          {group.children.map(child => <div className="row spread wealthChild" key={child.id}><span>{child.name}</span><small>{rub(child.balance)}</small></div>)}
-        </>}
-      </div>)}
-      {crypto.map(group => <div className="wealthGroup" key={group.id}>
-        <div className="row spread"><span>{group.name}</span><b>{rub(group.total)}</b></div>
-        {(group.coins || []).map(coin => <div className="row spread wealthChild" key={coin.asset}><span>{formatCoin(coin.amount)} {coin.asset}</span><small>{rub(walletTotal({coins:[coin]}, rates))}</small></div>)}
-        {group.children.map(child => <div key={child.id}>
-          <div className="row spread wealthChild"><span>{child.name}</span><small>{rub(walletTotal(child, rates))}</small></div>
-          {(child.coins || []).map(coin => <div className="row spread wealthChild" key={coin.asset}><span>{formatCoin(coin.amount)} {coin.asset}</span><small>{rub(walletTotal({coins:[coin]}, rates))}</small></div>)}
-        </div>)}
-      </div>)}
-      <p>{rates.USDT ? `1 USDT = ${rates.USDT.toLocaleString('ru')} ₽. ` : 'Курс подтянется при открытии. '}Монеты хранятся с точностью после запятой. Адреса — только публичные.</p>
+      <div className="accountTiles">{tiles.map(tile =>
+        <button type="button" className="accountTile" key={tile.id} onClick={() => setPicked(tile.id)}>
+          <small>{tile.hint}</small>
+          <b>{tile.name}</b>
+          <strong className={tile.total < 0 ? 'red' : ''}>{rub(tile.total)}</strong>
+        </button>)}</div>
+      <p>{rates.USDT ? `1 USDT = ${rates.USDT.toLocaleString('ru')} ₽. ` : 'Курс подтянется при открытии. '}Нажмите на плитку, чтобы увидеть состав счёта.</p>
     </section>
+    {detail && <div className="accountSheet" onClick={() => setPicked(null)}>
+      <div className="card stack" onClick={e => e.stopPropagation()}>
+        <div className="row spread"><h3>{detail.name}</h3><button type="button" className="close" aria-label="Закрыть" onClick={() => setPicked(null)}><X size={21}/></button></div>
+        <strong className={detail.total < 0 ? 'red' : 'teal'}>{rub(detail.total)}</strong>
+        {detail.kind === 'rub' ? <div className="row spread"><span>На счёте</span><b>{rub(detail.item.balance)}</b></div> : <>
+          {(detail.item.coins || []).length ? detail.item.coins.map(coin =>
+            <div className="row spread" key={coin.asset}><span>{formatCoin(coin.amount)} {coin.asset}</span><b>{rub(walletTotal({coins:[coin]}, rates))}</b></div>)
+            : <p>Монет пока нет.</p>}
+          {walletAddresses(detail.item).map(address => <p className="accountAddress" key={address}>{address}</p>)}
+        </>}
+        <button type="button" className="link" onClick={() => {setPicked(null); open('accounts')}}>Изменить счета</button>
+      </div>
+    </div>}
     <div className="choice financePeriods">{periods.map(([id, label]) =>
       <button key={id} aria-pressed={period === id} onClick={() => {setPeriod(id); setCategory(''); setSubcategory('')}}>{label}</button>)}</div>
     <section className="card financeHero">

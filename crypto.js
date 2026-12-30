@@ -1,5 +1,5 @@
 import { Problem } from './store.js'
-import { coinInfo, detectChain, formatCoin, fromUnits, normalizeAccounts } from './shared.js'
+import { addCoins, coinInfo, detectChain, formatCoin, fromUnits, normalizeAccounts, normalizeAddress, walletAddresses } from './shared.js'
 
 const USDT = {
   eth: {contract: '0xdac17f958d2ee523a2206206994597c13d831ec7', decimals: 6},
@@ -88,9 +88,18 @@ async function tronBalances(address) {
   return coins
 }
 async function btcBalances(address) {
-  const data = await getJSON(`https://mempool.space/api/address/${address}`)
-  const sats = BigInt(data.chain_stats.funded_txo_sum - data.chain_stats.spent_txo_sum)
+  const id = normalizeAddress(address)
+  let data = await tryJSON(`https://mempool.space/api/address/${id}`)
+  if (!data?.chain_stats) data = await tryJSON(`https://blockstream.info/api/address/${id}`)
+  if (!data?.chain_stats) throw new Problem('Не удалось прочитать биткоин-адрес. Повторите позже.', 502)
+  const pending = data.mempool_stats || {funded_txo_sum: 0, spent_txo_sum: 0}
+  const sats = BigInt(data.chain_stats.funded_txo_sum - data.chain_stats.spent_txo_sum + pending.funded_txo_sum - pending.spent_txo_sum)
   return sats > 0n ? [{asset:'BTC', amount: fromUnits(sats, 'BTC')}] : []
+}
+function mergeCoins(groups) {
+  const totals = new Map()
+  for (const coins of groups) for (const coin of coins) totals.set(coin.asset, addCoins(totals.get(coin.asset) || '0', coin.amount, coin.asset))
+  return [...totals].map(([asset, amount]) => ({asset, amount: formatCoin(amount)}))
 }
 export async function readAddress(address) {
   const chain = detectChain(address)
@@ -111,8 +120,9 @@ export async function syncAccounts(accounts, {rates = true, addresses = true} = 
   if (addresses) {
     try {
       for (const wallet of next.wallets) {
-        if (!wallet.address) continue
-        wallet.coins = (await readAddress(wallet.address)).map(coin => ({asset: coin.asset, amount: formatCoin(coin.amount)}))
+        const addresses = walletAddresses(wallet)
+        if (!addresses.length) continue
+        wallet.coins = mergeCoins(await Promise.all(addresses.map(readAddress)))
         synced = true
       }
     } catch (error) { addressError = error }

@@ -23,8 +23,8 @@ export const defaultAccounts = () => ({
     {id:'savings', name:'Накопительный счёт', balance:0, parent:'card'}
   ],
   wallets: [
-    {id:'bybit', name:'Bybit', coins:[{asset:'USDT', amount:'0'}, {asset:'BTC', amount:'0'}], address:''},
-    {id:'trust', name:'Trust Wallet', coins:[{asset:'USDT', amount:'0'}, {asset:'BTC', amount:'0'}], address:''}
+    {id:'bybit', name:'Bybit', coins:[{asset:'USDT', amount:'0'}, {asset:'BTC', amount:'0'}], address:'', addresses:[]},
+    {id:'trust', name:'Trust Wallet', coins:[{asset:'USDT', amount:'0'}, {asset:'BTC', amount:'0'}], address:'', addresses:[]}
   ],
   rates: {USD:0, USDT:0, BTC:0, ETH:0, BNB:0, TRX:0, updated:null}
 })
@@ -72,10 +72,13 @@ export function normalizeAccounts(raw = {}) {
     .filter(item => item.id !== 'crypto' || item.balance)
     .map(item => ({...item, balance: Number(item.balance) || 0}))
   for (const item of base.items) if (!items.some(row => row.id === item.id)) items.push({...item})
-  const wallets = (raw.wallets?.length ? raw.wallets : base.wallets).map(wallet => ({
-    id: wallet.id, name: wallet.name, parent: wallet.parent, address: wallet.address || '',
-    coins: (wallet.coins || []).map(coin => ({asset: coin.asset === 'USD' ? 'USDT' : coin.asset, amount: formatCoin(coin.amount)}))
-  }))
+  const wallets = (raw.wallets?.length ? raw.wallets : base.wallets).map(wallet => {
+    const addresses = walletAddresses(wallet)
+    return {
+      id: wallet.id, name: wallet.name, parent: wallet.parent, address: addresses[0] || '', addresses,
+      coins: (wallet.coins || []).map(coin => ({asset: coin.asset === 'USD' ? 'USDT' : coin.asset, amount: formatCoin(coin.amount)}))
+    }
+  })
   for (const wallet of base.wallets) if (!wallets.some(row => row.id === wallet.id)) wallets.push({...wallet, coins: wallet.coins.map(coin => ({...coin}))})
   return {items, wallets, rates: {...base.rates, ...raw.rates}}
 }
@@ -117,7 +120,7 @@ export function ensureWallet(accounts, hint, parent = 'trust') {
   const found = findWallet(data, hint)
   if (found) return {accounts: data, wallet: found}
   const name = String(hint || 'Кошелёк').trim() || 'Кошелёк'
-  const wallet = {id: `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, name, parent, coins: [], address: ''}
+  const wallet = {id: `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, name, parent, coins: [], address: '', addresses: []}
   data.wallets.push(wallet)
   return {accounts: data, wallet}
 }
@@ -164,14 +167,33 @@ export function applyCrypto(accounts, op) {
   }
   if (op.kind === 'crypto_address') {
     const wallet = touch(op.wallet)
-    wallet.address = op.address
+    const address = normalizeAddress(op.address)
+    const addresses = walletAddresses(wallet)
+    if (address && !addresses.includes(address)) addresses.push(address)
+    wallet.addresses = addresses
+    wallet.address = addresses[0] || ''
     return {accounts: data}
   }
   return {accounts: data}
 }
-export function detectChain(address) {
+export function normalizeAddress(address) {
   const value = String(address || '').trim()
-  if (/^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,62}$/.test(value)) return 'btc'
+  return /^bc1/i.test(value) ? value.toLowerCase() : value
+}
+export function walletAddresses(wallet) {
+  return [...new Set([...(wallet?.addresses || []), wallet?.address].map(normalizeAddress).filter(Boolean))]
+}
+export function findPublicAddress(text) {
+  const raw = String(text || '')
+  return raw.match(/\b(0x[a-fA-F0-9]{40})\b/)?.[1]
+    || raw.match(/\b(T[1-9A-HJ-NP-Za-km-z]{33})\b/)?.[1]
+    || raw.match(/\b((?:bc1)[a-zA-HJ-NP-Z0-9]{25,87})\b/i)?.[1]
+    || raw.match(/\b([13][a-km-zA-HJ-NP-Z1-9]{25,34})\b/)?.[1]
+    || ''
+}
+export function detectChain(address) {
+  const value = normalizeAddress(address)
+  if (/^bc1[a-z0-9]{25,87}$/.test(value) || /^[13][a-km-zA-HJ-NP-Z1-9]{25,34}$/.test(value)) return 'btc'
   if (/^0x[a-fA-F0-9]{40}$/.test(value)) return 'evm'
   if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(value)) return 'tron'
   return null
@@ -186,10 +208,11 @@ export function parseCrypto(text) {
   const raw = String(text || '').trim()
   if (!raw || looksLikeSecret(raw)) return looksLikeSecret(raw) ? [{kind:'crypto_secret'}] : []
   const hay = raw.toLowerCase().replace(/ё/g, 'е')
-  const address = raw.match(/\b((?:bc1|[13])[a-zA-HJ-NP-Z0-9]{25,62}|0x[a-fA-F0-9]{40}|T[1-9A-HJ-NP-Za-km-z]{33})\b/)
-  if (address && /(адрес|привяз|кошел)/.test(hay)) {
-    const named = hay.match(/кошел[её]к[а-я]*\s+([a-zа-я0-9-]+)/) || hay.match(/(байбит|bybit|траст[а-я]*|копилк[а-я]*)/)
-    return [{kind:'crypto_address', wallet: named?.[1] || 'trust', address: address[1]}]
+  const address = findPublicAddress(raw)
+  if (address && (/(адрес|привяз|кошел|биткоин|bitcoin|\bbtc\b)/.test(hay) || raw === address || raw.toLowerCase() === address.toLowerCase())) {
+    const named = hay.match(/кошел[её]к[а-я]*\s+([a-zа-я0-9-]+)/) || hay.match(/(байбит|bybit|траст[а-я]*|копилк[а-я]*|биткоин|bitcoin)/)
+    const wallet = named?.[1] || (detectChain(address) === 'btc' ? 'биткоин' : 'trust')
+    return [{kind:'crypto_address', wallet, address: normalizeAddress(address)}]
   }
   if (/(проверь|сверь|обнови).{0,20}крипт/.test(hay) || hay === 'проверь крипту') return [{kind:'crypto_sync'}]
   const amount = hay.match(/(\d+(?:[.,]\d+)?)\s*(\$|usd|usdt|юсдт|доллар)/)

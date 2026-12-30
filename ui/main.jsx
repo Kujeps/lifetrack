@@ -8,7 +8,7 @@ import './style.css'
 import Landscape from './Landscape'
 import Finance from './Finance'
 import {HealthCards, HealthForm, HealthSettings, HealthStats, Nutrition, SleepCard, healthFields, healthTitles, readSettings} from './Health'
-import {accountGroups,accountTotal,classifyMoney,defaultAccounts,drinkExpenses,expenses,financeCatalog,formatCoin,habitCounts,normalizeAccounts,products,walletGroups} from '../shared.js'
+import {accountGroups,accountTotal,classifyMoney,defaultAccounts,drinkExpenses,expenses,financeCatalog,formatCoin,habitCounts,normalizeAccounts,products,walletAddresses,walletGroups} from '../shared.js'
 import {activities, atNoon, monday, shift, range, total, summary, prompts, mealKeys, mealLabels, mealsFor, mealFields, stepMeals} from '../shared.js'
 
 const tg = window.Telegram?.WebApp
@@ -310,8 +310,11 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
     if(key==='accounts') return save('accounts',normalizeAccounts({
       ...accounts,
       items:accounts.items.map(item=>({...item, name:item.name.trim(), balance:Math.round(Number(item.balance||0)*100)})),
-      wallets:accounts.wallets.map(wallet=>({...wallet, name:wallet.name.trim(), address:(wallet.address||'').trim(),
-        coins:(wallet.coins||[]).map(coin=>({asset:coin.asset, amount:formatCoin(coin.amount||0)}))}))
+      wallets:accounts.wallets.map(wallet=>{
+        const addresses = walletAddresses({...wallet, addresses:(wallet.addresses||[]).map(address=>address.trim()), address:(wallet.address||'').trim()})
+        return {...wallet, name:wallet.name.trim(), address:addresses[0]||'', addresses,
+          coins:(wallet.coins||[]).map(coin=>({asset:coin.asset, amount:formatCoin(coin.amount||0)}))}
+      })
     }))
     if(key==='goals') {
       const goals = state.goals.value.slice()
@@ -357,9 +360,15 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
             {(group.coins||[]).map(coin=><label key={coin.asset}>{coin.asset}
               <input inputMode="decimal" value={coin.amount} onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===group.id?{...wallet,coins:wallet.coins.map(row=>row.asset===coin.asset?{...row,amount:e.target.value}:row)}:wallet)})}/>
             </label>)}
-            <label>Публичный адрес
-              <input value={group.address||''} maxLength={80} placeholder="BTC, TRON или 0x" onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===group.id?{...wallet,address:e.target.value}:wallet)})}/>
-            </label>
+            {(group.addresses?.length?group.addresses:[group.address||'']).map((address,index)=><label key={`${group.id}-addr-${index}`}>Публичный адрес
+              <input value={address} maxLength={90} placeholder="BTC, TRON или 0x" onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>{
+                if(wallet.id!==group.id) return wallet
+                const addresses = [...(wallet.addresses?.length?wallet.addresses:[wallet.address||''])]
+                addresses[index] = e.target.value
+                return {...wallet, addresses, address:addresses[0]||''}
+              })})}/>
+            </label>)}
+            <button type="button" className="link" onClick={()=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===group.id?{...wallet,addresses:[...(wallet.addresses?.length?wallet.addresses:[wallet.address||'']), '']}:wallet)})}>Добавить адрес</button>
             {group.children.map(child=><div className="accountChild" key={child.id}>
               <label>Название кошелька
                 <input value={child.name} maxLength={40} onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===child.id?{...wallet,name:e.target.value}:wallet)})}/>
@@ -367,11 +376,17 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
               {(child.coins||[]).map(coin=><label key={coin.asset}>{coin.asset}
                 <input inputMode="decimal" value={coin.amount} onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===child.id?{...wallet,coins:wallet.coins.map(row=>row.asset===coin.asset?{...row,amount:e.target.value}:row)}:wallet)})}/>
               </label>)}
-              <label>Публичный адрес
-                <input value={child.address||''} maxLength={80} placeholder="BTC, TRON или 0x" onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===child.id?{...wallet,address:e.target.value}:wallet)})}/>
-              </label>
+              {(child.addresses?.length?child.addresses:[child.address||'']).map((address,index)=><label key={`${child.id}-addr-${index}`}>Публичный адрес
+                <input value={address} maxLength={90} placeholder="BTC, TRON или 0x" onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>{
+                  if(wallet.id!==child.id) return wallet
+                  const addresses = [...(wallet.addresses?.length?wallet.addresses:[wallet.address||''])]
+                  addresses[index] = e.target.value
+                  return {...wallet, addresses, address:addresses[0]||''}
+                })})}/>
+              </label>)}
+              <button type="button" className="link" onClick={()=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===child.id?{...wallet,addresses:[...(wallet.addresses?.length?wallet.addresses:[wallet.address||'']), '']}:wallet)})}>Добавить адрес</button>
             </div>)}
-            {group.id==='trust'&&<button type="button" className="link" onClick={()=>setAccounts({...accounts,wallets:[...accounts.wallets,{id:`w-${Date.now()}`,name:'Копилка',parent:'trust',coins:[{asset:'USDT',amount:'0'}],address:''}]})}>Добавить кошелёк Trust</button>}
+            {group.id==='trust'&&<button type="button" className="link" onClick={()=>setAccounts({...accounts,wallets:[...accounts.wallets,{id:`w-${Date.now()}`,name:'Копилка',parent:'trust',coins:[{asset:'USDT',amount:'0'}],address:'',addresses:[]}]})}>Добавить кошелёк Trust</button>}
             {group.id==='bybit'&&<p>Баланс Bybit лучше вести командами бота: адрес пополнения не равен биржевому счёту.</p>}
           </div>)}
         </> : key==='settings' ? <>

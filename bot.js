@@ -86,11 +86,14 @@ export function createBot(store, coach, config) {
       const list = Object.keys(financeCatalog[draft?.kind] || financeCatalog.expense)
       const category = /^cat\d+$/.test(mode) ? list[Number(mode.slice(3))] : undefined
       const accepted = mode === 'save' || !!category
-      if (accepted && draft?.kind?.startsWith('crypto_'))
-        await store.refreshMarket({addresses: draft.kind==='crypto_sync' || draft.kind==='crypto_address', force:true})
       store.resolve(id,accepted,category)
+      let note = ''
+      if (accepted && draft?.kind?.startsWith('crypto_')) {
+        try { await store.refreshMarket({addresses: draft.kind==='crypto_sync' || draft.kind==='crypto_address', force:true}) }
+        catch (error) { note = `\n${error.message || 'Не удалось сверить баланс.'}` }
+      }
       return call('editMessageText',{chat_id:owner,message_id:msg.message_id,
-        text:`${msg.text.split('\nЗаписать?')[0]}\n\n${accepted?'✓ Записано':'Отменено'}${category?' · '+category:''}`})
+        text:`${msg.text.split('\nЗаписать?')[0]}\n\n${accepted?'✓ Записано':'Отменено'}${category?' · '+category:''}${note}`})
     }
     const date = localDate()
     if (msg.voice) {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { authorized } from '../api.js'
 import { dayKey, openStore } from '../store.js'
-import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, sortFinance, classifyMoney, defaultAccounts, accountTotal, accountGroups, parseCrypto, applyCrypto, fromUnits } from '../shared.js'
+import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, sortFinance, classifyMoney, defaultAccounts, accountTotal, accountGroups, parseCrypto, applyCrypto, fromUnits, detectChain, walletAddresses } from '../shared.js'
 import { createBot, describe } from '../bot.js'
 import { createCoach } from '../ai.js'
 
@@ -90,6 +90,11 @@ test('Крипта: фразы бота, перевод, покупка и то�
   db.resolve(db.draft(date, parseCrypto('получил оплату 10 usdt на байбит')[0]), true)
   assert.equal(db.get('accounts').value.wallets.find(wallet=>wallet.id==='bybit').coins.find(coin=>coin.asset==='USDT').amount,'10')
   assert.equal(db.get('day',date).value.money[0].amount,80000)
+  assert.equal(detectChain('BC1QXY2KGDYGJRSQTZQ2N0YRF2493P83KKFJHX0WLH'),'btc')
+  assert.equal(parseCrypto('BC1QXY2KGDYGJRSQTZQ2N0YRF2493P83KKFJHX0WLH')[0].wallet,'биткоин')
+  accounts = applyCrypto(accounts, {kind:'crypto_address', wallet:'копилка', address:'0xd48ce6ca69c1cc3430b0c863d94a6b5ef6ca1285'}).accounts
+  accounts = applyCrypto(accounts, {kind:'crypto_address', wallet:'копилка', address:'bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh'}).accounts
+  assert.deepEqual(walletAddresses(accounts.wallets.find(wallet=>wallet.name==='Копилка' || wallet.name==='копилка')), ['0xd48ce6ca69c1cc3430b0c863d94a6b5ef6ca1285','bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh'])
 })
 test('Старые денежные записи получают категорию при чтении',t=>{
   const db = fixture(t)

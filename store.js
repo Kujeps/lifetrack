@@ -50,7 +50,8 @@ const schemas = {
       id: z.string().trim().min(1).max(40),
       name: label,
       parent: z.string().trim().min(1).max(40).optional(),
-      address: z.string().trim().max(80).default(''),
+      address: z.string().trim().max(90).default(''),
+      addresses: z.array(z.string().trim().min(20).max(90)).max(6).default([]),
       coins: z.array(z.object({
         asset: z.enum(['USDT','BTC','ETH','BNB','TRX']),
         amount: z.string().regex(/^\d+(\.\d+)?$/)
@@ -68,7 +69,7 @@ const schemas = {
     return ids.size === value.items.length && wallets.size === value.wallets.length
       && value.items.every(item => !item.parent || ids.has(item.parent) && item.parent !== item.id)
       && value.wallets.every(item => !item.parent || wallets.has(item.parent) && item.parent !== item.id)
-      && value.wallets.every(item => !item.address || !looksLikeSecret(item.address))
+      && value.wallets.every(item => [item.address, ...(item.addresses || [])].every(address => !address || !looksLikeSecret(address)))
   })
 }
 const defaults = { day: blankDay, goals: () => [], settings: defaultSettings, accounts: defaultAccounts }
@@ -87,7 +88,7 @@ export const action = z.discriminatedUnion('kind', [
   z.object({kind:z.literal('crypto_income'), asset:z.enum(['USDT','BTC','ETH','BNB','TRX']), amount:coinAmount, wallet:label, text:z.string().max(200).optional()}),
   z.object({kind:z.literal('crypto_transfer'), asset:z.enum(['USDT','BTC','ETH','BNB','TRX']), amount:coinAmount.optional(), from:label, to:label, all:z.boolean().optional(), text:z.string().max(200).optional()}),
   z.object({kind:z.literal('crypto_trade'), asset:z.enum(['USDT','BTC','ETH','BNB','TRX']), spend:coinAmount, spendAsset:z.enum(['USDT','BTC','ETH','BNB','TRX']).default('USDT'), wallet:label, amount:coinAmount.optional(), text:z.string().max(200).optional()}),
-  z.object({kind:z.literal('crypto_address'), wallet:label, address:z.string().trim().min(20).max(80)}),
+  z.object({kind:z.literal('crypto_address'), wallet:label, address:z.string().trim().min(20).max(90)}),
   z.object({kind:z.literal('crypto_sync')})
 ])
 
