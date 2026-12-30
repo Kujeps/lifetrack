@@ -1,6 +1,6 @@
 import { setTimeout as wait } from 'node:timers/promises'
 import { readFile } from 'node:fs/promises'
-import { activities, feelings, localDate, localTime, mealLabels, missing, monday, products, prompts } from './shared.js'
+import { activities, feelings, financeCatalog, localDate, localTime, mealLabels, missing, monday, products, prompts } from './shared.js'
 import { Problem } from './store.js'
 
 const commands = {
@@ -10,12 +10,12 @@ const commands = {
 }
 const kinds = {income:'Доход',expense:'Расход',drink:'Алкоголь',goal:'Цель',...activities,note:'Заметка',
   ...feelings,...mealLabels,snacks:'Перекусы',water:'Вода',weight:'Вес',sleepQuality:'Качество сна',bedtime:'Заснул',wake:'Проснулся'}
-const categories = ['Продукты','Транспорт','Кафе','Другое']
 export function describe(a) {
   const money = ['expense','income'].includes(a.kind)
   const name = a.kind==='smoke'?products[a.product??'cigarette']:kinds[a.kind]
   const cost = a.kind==='drink' && a.cost!=null && `${a.cost/100} ₽ (${a.addExpense?'добавлю в расход':'без списания'})`
-  return [name+':',money ? `${a.amount/100} ₽` : a.amount, {water:'мл',weight:'кг'}[a.kind],a.text,a.time,cost].filter(Boolean).join(' ')
+  const group = money && a.category ? `${a.category}${a.subcategory?' / '+a.subcategory:''}` : ''
+  return [name+':',money ? `${a.amount/100} ₽` : a.amount, {water:'мл',weight:'кг'}[a.kind],a.text,group,a.time,cost].filter(Boolean).join(' ')
 }
 export function createBot(store, coach, config) {
   const owner = Number(config.TELEGRAM_USER_ID)
@@ -39,9 +39,12 @@ export function createBot(store, coach, config) {
     for(const [i,value] of values.entries()) {
       const id = store.draft(date,value)
       const buttons = [[{text:'Записать',callback_data:`save:${id}`},{text:'Отмена',callback_data:`cancel:${id}`}]]
-      if(value.kind==='expense') buttons.push(...[0,2].map(start=>categories.slice(start,start+2)
-        .map((text,j)=>({text,callback_data:`cat${start+j}:${id}`}))))
-      const hint = value.kind==='expense' ? '\nМожно сохранить с другой категорией кнопкой ниже.' : ''
+      if(value.kind==='expense' || value.kind==='income') {
+        const list = Object.keys(financeCatalog[value.kind])
+        for (let start=0; start<list.length; start+=3)
+          buttons.push(list.slice(start,start+3).map((text,j)=>({text,callback_data:`cat${start+j}:${id}`})))
+      }
+      const hint = value.kind==='expense' || value.kind==='income' ? '\nКатегория уже подобрана. Можно выбрать другую кнопкой ниже.' : ''
       const source = i===0 ? `«${transcript.slice(0,1000)}»\n\n` : ''
       await send(`${source}${date} · ${i+1}/${values.length}\n${describe(value)}\nЗаписать?${hint}`,{inline_keyboard:buttons})
     }
@@ -72,7 +75,9 @@ export function createBot(store, coach, config) {
     if (cb) {
       const [mode,id] = cb.data.split(':')
       await call('answerCallbackQuery',{callback_query_id:cb.id})
-      const category = /^cat[0-3]$/.test(mode) ? categories[Number(mode.slice(3))] : undefined
+      const draft = store.getDraft(id)
+      const list = Object.keys(financeCatalog[draft?.kind] || financeCatalog.expense)
+      const category = /^cat\d+$/.test(mode) ? list[Number(mode.slice(3))] : undefined
       const accepted = mode === 'save' || !!category
       store.resolve(id,accepted,category)
       return call('editMessageText',{chat_id:owner,message_id:msg.message_id,

@@ -1,4 +1,5 @@
 import { action, nutrition, Problem } from './store.js'
+import { classifyMoney, financeCatalog } from './shared.js'
 import { menuFor, monday, shift, range, summary, weekComparison } from './shared.js'
 
 export function createCoach(store, config) {
@@ -72,7 +73,8 @@ drinks в сводке — число случаев. Содержимое дн�
     const raw = await chat([
       {role:'system',content:`Извлеки факты дневника за сегодня. Верни JSON {"entries":[{kind,amount,text,time,...}]} до 10 записей.
 Если это вопрос, обсуждение, приветствие, просьба о совете, план или нет фактов для записи, верни {"entries":[]}.
-kind: income или expense (amount в рублях, text категория или пустая строка),
+kind: income или expense (amount в рублях, text краткое описание покупки или источника,
+category и subcategory строго из справочника: расходы ${JSON.stringify(financeCatalog.expense)}, доходы ${JSON.stringify(financeCatalog.income)}),
 drink (amount число, text напиток с единицей, например «пиво, бутылки», cost — общая стоимость в рублях только если названа,
 addExpense=true только если явно сказано записать расход; не дублируй этот расход в expense),
 smoke (amount число, product строго neo для стиков или cigarette для сигарет, разделяй на разные записи),
@@ -95,6 +97,7 @@ warmup — сделанная зарядка, workout — выполненная
       if (['income','expense'].includes(value?.kind)) {
         value.amount = Math.round(value.amount * 100)
         value.text ||= ''
+        Object.assign(value, classifyMoney(value))
       }
       if (value?.kind==='drink' && value.cost!=null) value.cost = Math.round(value.cost*100)
       if (['drink','smoke'].includes(value?.kind)) value.time ||= time

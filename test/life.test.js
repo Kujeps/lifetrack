@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { authorized } from '../api.js'
 import { dayKey, openStore } from '../store.js'
-import { localDate, monday, shift, summary, mealsFor, stepMeals } from '../shared.js'
+import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, sortFinance, classifyMoney } from '../shared.js'
 import { createBot, describe } from '../bot.js'
 import { createCoach } from '../ai.js'
 
@@ -38,6 +38,34 @@ test('Границы дат, ограничение целей и версия �
   assert.deepEqual(db.get('goals',shift(monday(date),-1)).value,[])
   assert.throws(()=>db.save({type:'goals',date,value:[],version:0}),/изменились/)
   assert.throws(()=>db.save({type:'goals',date,value:Array(6).fill(goal),version:1}))
+})
+test('Финансы: журнал, категории, период и сортировка движений',()=>{
+  const days = {
+    '2026-12-02': {money:[{kind:'expense',amount:45000,text:'продукты'},{kind:'income',amount:100000,text:'работа'}], drinks:[]},
+    '2026-12-10': {money:[{kind:'expense',amount:20000,text:''}], drinks:[{text:'пиво',cost:18000,addExpense:true},{text:'вино',cost:9000,addExpense:false}]}
+  }
+  const rows = ledger(days)
+  assert.equal(rows.length,5)
+  const month = financeBounds('month','2026-12-10','2026-12-30')
+  assert.deepEqual(month,{start:'2026-12-01',end:'2026-12-30',prevStart:'2026-11-01',prevEnd:'2026-11-30'})
+  const current = financeRows(rows,month.start,month.end)
+  assert.deepEqual(financeTotals(current),{income:100000,expense:83000,balance:17000,count:4})
+  assert.deepEqual(financeTree(current).map(g=>[g.name,g.children.map(c=>c.name)]),[['Еда',['Продукты']],['Другое',['Другое']],['Привычки',['Алкоголь']]])
+  assert.equal(classifyMoney({kind:'income',amount:1,text:'работа'}).subcategory,'Зарплата')
+  assert.deepEqual(classifyMoney({kind:'expense',amount:1,text:'продукты в магните'}),{kind:'expense',amount:1,text:'продукты в магните',category:'Еда',subcategory:'Продукты'})
+  assert.equal(classifyMoney({kind:'expense',amount:1,text:'такси'}).subcategory,'Такси')
+  assert.equal(classifyMoney({kind:'income',amount:1,text:'зарплата'}).category,'Работа')
+  assert.equal(classifyMoney({kind:'income',amount:1,text:'возврат долга'}).subcategory,'Возврат')
+  assert.equal(sortFinance(current,'amountDesc')[0].amount,100000)
+  assert.equal(sortFinance(current,'dateAsc')[0].date,'2026-12-02')
+})
+test('Старые денежные записи получают категорию при чтении',t=>{
+  const db = fixture(t)
+  db.save({type:'day',date,value:{...db.get('day',date).value,money:[{kind:'expense',amount:32000,text:'такси'}]},version:0})
+  const stored = db.get('day',date).value.money[0]
+  assert.equal(stored.category,'Транспорт')
+  assert.equal(stored.subcategory,'Такси')
+  assert.equal(db.snapshot(date).days[date].money[0].category,'Транспорт')
 })
 test('Питание: старые записи, отдельный ужин, быстрый счётчик, статистика и CSV',t=>{
   const db = fixture(t)
@@ -131,7 +159,7 @@ test('Бот: команды, голосовое → распознавание 
   assert.match(telegram.at(-1)[1].text,/Цели недели/)
   await send({voice:{duration:4,file_id:'file'},date:Math.floor(Date.now()/1000)})
   const proposal = telegram.at(-1)[1]
-  assert.match(proposal.text,/Расход: 450 ₽ продукты/)
+  assert.match(proposal.text,/Расход: 450 ₽ продукты Еда \/ Продукты/)
   assert.equal(db.get('day',date).version,0)
   await bot.handle({callback_query:{from,id:'1',message:{chat,text:proposal.text,message_id:100},data:proposal.reply_markup.inline_keyboard[0][0].callback_data}})
   assert.equal(db.get('day',date).value.money[0].amount,45000)

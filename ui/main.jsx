@@ -6,14 +6,15 @@ import {Sunrise, BookOpen, Target, ChartNoAxesColumn, Sparkles, Settings2, Calen
 import '@fontsource-variable/manrope'
 import './style.css'
 import Landscape from './Landscape'
+import Finance from './Finance'
 import {HealthCards, HealthForm, HealthSettings, HealthStats, Nutrition, SleepCard, healthFields, healthTitles, readSettings} from './Health'
-import {drinkExpenses,expenses,habitCounts,products} from '../shared.js'
+import {classifyMoney,drinkExpenses,expenses,financeCatalog,habitCounts,products} from '../shared.js'
 import {activities, atNoon, monday, shift, range, total, summary, prompts, mealKeys, mealLabels, mealsFor, mealFields, stepMeals} from '../shared.js'
 
 const tg = window.Telegram?.WebApp
 tg?.ready()
 tg?.expand()
-const tabs = [['Дневник',BookOpen],['Цели',Target],['Статистика',ChartNoAxesColumn],['AI-коуч',Sparkles]]
+const tabs = [['Дневник',BookOpen],['Цели',Target],['Финансы',Wallet],['Статистика',ChartNoAxesColumn],['AI-коуч',Sparkles]]
 const types = {money:'Финансы',smoking:'Курение',drinks:'Алкоголь',goals:'Цель недели',foodNote:'Питание',activities:'Тренировки',
   notes:'Заметки',hours:'Работа',calendar:'Выбрать дату',settings:'Настройки',...healthTitles}
 const short = date => atNoon(date).toLocaleDateString('ru',{day:'numeric',month:'short'}).replace('.','')
@@ -75,7 +76,7 @@ function Goals({state,open,save,preview=false,navigate}) {
     {list.length < 5 && <button className="add" onClick={()=>open('goals')}><Plus size={18}/>Добавить цель</button>}
   </section>
 }
-function Diary({state,save,open,busy,estimate}) {
+function Diary({state,save,open,busy,estimate,navigate}) {
   const day = state.day.value
   const change = fields => save('day',{...day,...fields})
   const dishes = mealKeys.filter(k=>day.mealDetails?.[k]).map(k=>`${mealLabels[k]}: ${day.mealDetails[k]}`)
@@ -125,9 +126,9 @@ function Diary({state,save,open,busy,estimate}) {
       </div>
       <HealthCards {...{state,open,heading,change,busy}}/>
       <section className="wide card finances">
-        <div className="row spread"><button className="row" onClick={()=>open('money')}><Icon icon={Wallet} color="green"/><h3>Финансы</h3></button>
+        <div className="row spread"><button className="row" onClick={()=>navigate(2)}><Icon icon={Wallet} color="green"/><h3>Финансы</h3></button>
           <button className="link row" onClick={()=>open('money')}><Plus size={17}/>Добавить</button></div>
-        <div className="amounts">{['income','expense'].map((k,i)=><button key={k} onClick={()=>open('money',null,k)}>
+        <div className="amounts">{['income','expense'].map((k,i)=><button key={k} onClick={()=>navigate(2)}>
           <span className="row">{i?<ArrowUpRight className="red"/>:<ArrowDownRight className="teal"/>}{i?'Расход':'Доход'}</span>
           <strong>{rub(i?expenses(day):total(day.money,k))}</strong></button>)}</div>
       </section>
@@ -168,8 +169,8 @@ function Stats({state,navigate}) {
         <div className="row spread">{label}<b>{pct===null?'—':`${pct}%`}</b></div><div className="track"><i style={{width:`${pct||0}%`}}/></div></div>)}
       <button className="row spread link" onClick={()=>navigate(1)}>{month?'Цели за период':'Цели недели'} <b>{goals.filter(g=>g.done).length} из {goals.length}</b></button>
       <div className="row spread">Работа <b>{Number(s.hours.toFixed(2))} ч</b></div>
-      <div className="row spread">Доход <b className="teal">{rub(s.income)}</b></div>
-      <div className="row spread">Расход <b className="red">{rub(s.expense)}</b></div>
+      <button className="row spread link" onClick={()=>navigate(2)}>Доход <b className="teal">{rub(s.income)}</b></button>
+      <button className="row spread link" onClick={()=>navigate(2)}>Расход <b className="red">{rub(s.expense)}</b></button>
     </section>
     <HealthStats {...{state,dates,short}}/>
   </div>
@@ -265,9 +266,13 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
   const {key,index,kind} = modal
   const day = state.day.value
   const editing = index!=null
-  const [income,setIncome] = useState(kind==='income')
-  const existing = editing && (key==='drinks'||key==='smoking') ? day[key][index] : null
+  const [income,setIncome] = useState(kind==='income' || (key==='money' && editing && day.money[index]?.kind==='income'))
+  const existing = editing && (key==='money'||key==='drinks'||key==='smoking') ? day[key][index] : null
   const [product,setProduct] = useState(existing ? existing.product??'cigarette' : kind || 'neo')
+  const guessed = classifyMoney({kind:income?'income':'expense',amount:1,text:existing?.text||'',category:existing?.category,subcategory:existing?.subcategory})
+  const [moneyText,setMoneyText] = useState(existing?.text||'')
+  const [moneyCategory,setMoneyCategory] = useState(guessed.category)
+  const [moneySub,setMoneySub] = useState(guessed.subcategory)
   const [cost,setCost] = useState(existing?.cost!=null?String(existing.cost/100):'')
   const costCents = cost==='' ? null : Math.round(Number(cost)*100)
   const possibleDuplicate = day.money.some(e=>e.kind==='expense' && e.amount===costCents)
@@ -303,7 +308,7 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
     if(key==='hours') return save('day',{...day,hours:Number(amount),hoursLogged:true})
     let value = text
     if(money||drinks||smoke) {
-      const record = money ? {text,kind:income?'income':'expense',amount:Math.round(Number(amount)*100)} : {text,time,amount:Number(amount)}
+      const record = money ? classifyMoney({text,kind:income?'income':'expense',amount:Math.round(Number(amount)*100),category:moneyCategory,subcategory:moneySub}) : {text,time,amount:Number(amount)}
       if(smoke) record.product=product
       if(drinks) Object.assign(record,{cost:costCents,addExpense:!!costCents && !!form.addExpense})
       value = existing ? list.map((entry,i)=>i===index?record:entry) : [...list,record]
@@ -327,12 +332,35 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
           <label>Что хотите сделать?<input name="text" required pattern=".*\S.*" maxLength={200} defaultValue={state.goals.value[index]?.text}/></label>
           {editing&&<button type="button" className="red" onClick={()=>save('goals',state.goals.value.filter((_,i)=>index!==i))}>Удалить цель</button>}
         </> : money||drinks||smoke||key==='hours' ? <>
-          {money&&<div className="choice"><button type="button" aria-pressed={!income} onClick={()=>setIncome(false)}>Расход</button><button type="button" aria-pressed={income} onClick={()=>setIncome(true)}>Доход</button></div>}
+          {money&&<div className="choice"><button type="button" aria-pressed={!income} onClick={()=>{
+            setIncome(false)
+            const next = classifyMoney({kind:'expense',amount:1,text:moneyText})
+            setMoneyCategory(next.category); setMoneySub(next.subcategory)
+          }}>Расход</button><button type="button" aria-pressed={income} onClick={()=>{
+            setIncome(true)
+            const next = classifyMoney({kind:'income',amount:1,text:moneyText})
+            setMoneyCategory(next.category); setMoneySub(next.subcategory)
+          }}>Доход</button></div>}
           {smoke&&<div className="choice">{Object.entries(products).map(([k,label])=><button type="button" key={k} aria-pressed={product===k} onClick={()=>setProduct(k)}>{label}</button>)}</div>}
           <label>{money?'Сумма, ₽':smoke?'Количество, шт.':drinks?'Количество':'Часы работы за день'}
             <input type="number" name="amount" step={smoke?1:0.01} min={key==='hours'?0:smoke?1:0.01}
-              max={money?1e9:smoke?500:drinks?100000:24} required inputMode={smoke?'numeric':'decimal'} defaultValue={existing?.amount??(key==='hours'?day.hours:smoke?1:'')}/></label>
-          {(money||drinks)&&<label>{money?'Категория (необязательно)':'Напиток и единица измерения'}<input name="text" required={drinks} maxLength={200} defaultValue={existing?.text} placeholder={money?'Например, продукты':'Например, пиво, мл'}/></label>}
+              max={money?1e9:smoke?500:drinks?100000:24} required inputMode={smoke?'numeric':'decimal'} defaultValue={existing?(money?existing.amount/100:existing.amount):(key==='hours'?day.hours:smoke?1:'')}/></label>
+          {(money||drinks)&&<label>{money?'Описание':'Напиток и единица измерения'}<input name="text" required={drinks} maxLength={200} value={money?moneyText:undefined} defaultValue={money?undefined:existing?.text} placeholder={money?'Например, продукты в Пятёрочке':'Например, пиво, мл'}
+            onChange={money?e=>{
+              const text = e.target.value
+              setMoneyText(text)
+              const next = classifyMoney({kind:income?'income':'expense',amount:1,text})
+              setMoneyCategory(next.category); setMoneySub(next.subcategory)
+            }:undefined}/></label>}
+          {money&&<>
+            <label>Категория<select name="category" value={moneyCategory} onChange={e=>{
+              const category = e.target.value
+              setMoneyCategory(category)
+              setMoneySub(financeCatalog[income?'income':'expense'][category][0])
+            }}>{Object.keys(financeCatalog[income?'income':'expense']).map(name=><option key={name}>{name}</option>)}</select></label>
+            <label>Подкатегория<select name="subcategory" value={moneySub} onChange={e=>setMoneySub(e.target.value)}>
+              {financeCatalog[income?'income':'expense'][moneyCategory].map(name=><option key={name}>{name}</option>)}</select></label>
+          </>}
           {(smoke||drinks)&&<label>Время<input name="time" type="time" defaultValue={existing?.time??state.time} required/></label>}
           {drinks&&<>
             <label>Общая стоимость, ₽ (необязательно)<input type="number" min={0} max={1e9} step={0.01} inputMode="decimal" value={cost} onChange={e=>setCost(e.target.value)}/></label>
@@ -353,10 +381,10 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
       {money&&drinkExpenses(day).map((e,i)=><button className="row spread entry" key={i} type="button" onClick={()=>open('drinks')}>
         − {rub(e.cost)} · {e.text} <small>Из алкоголя</small></button>)}
       {Array.isArray(list)&&list.map((e,i)=><div className="row spread entry" key={i}>
-        <span>{money?(e.kind==='income'?'+ ':'− ')+rub(e.amount):`${e.time} · ${e.amount}`} {smoke?products[e.product??'cigarette']:e.text}
+        <span>{money?(e.kind==='income'?'+ ':'− ')+rub(e.amount):`${e.time} · ${e.amount}`} {smoke?products[e.product??'cigarette']:money?`${e.category||''}${e.subcategory?' / '+e.subcategory:''}${e.text?' · '+e.text:''}`:e.text}
           {drinks && e.cost!=null && <small> · {rub(e.cost)}{e.addExpense?' (в расходах)':''}</small>}</span>
         <div className="row">
-          {(drinks||smoke)&&<button type="button" aria-label="Изменить запись" onClick={()=>open(key,i)}><Pencil size={17}/></button>}
+          {(money||drinks||smoke)&&<button type="button" aria-label="Изменить запись" onClick={()=>open(key,i,money?e.kind:null)}><Pencil size={17}/></button>}
           <button type="button" aria-label="Удалить запись" onClick={()=>save('day',{...day,[key]:list.filter((_,j)=>i!==j)})}><Trash2 size={17}/></button>
         </div></div>)}
     </form>
@@ -370,6 +398,7 @@ function App() {
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState('')
   const lock = useRef(false)
+  const stateRef = useRef(null)
   async function run(path,fields={}) {
     if(lock.current) return false
     lock.current = true
@@ -383,7 +412,7 @@ function App() {
           a.download = 'life.csv'; a.click()
           setTimeout(()=>URL.revokeObjectURL(a.href),1000)
         } else setError('CSV отправлен в Telegram')
-      } else setState(result)
+      } else { setState(result); stateRef.current = result }
       setModal(null)
       if(path==='save' && tg?.isVersionAtLeast('6.1')) tg.HapticFeedback?.impactOccurred('light')
       return true
@@ -394,6 +423,7 @@ function App() {
   }
   const go = date=>run('state',{date})
   useEffect(()=>{go()},[])
+  useEffect(()=>{stateRef.current = state},[state])
   useEffect(()=>{
     const refresh = ()=>{if(!document.hidden&&!modal&&state) go(state.date===state.today?undefined:state.date)}
     document.addEventListener('visibilitychange',refresh)
@@ -404,7 +434,11 @@ function App() {
   const common = {state,busy,navigate,go,open:(key,index=null,kind)=>{setError('');setModal({key,index,kind})},
     save:(type,value)=>run('save',{type,value,version:state[type].version}),
     estimate:()=>run('nutrition',{version:state.day.version}),
-    ask:question=>{navigate(3);return run('ask',{question})}}
+    ask:question=>{navigate(4);return run('ask',{question})},
+    openOn:async (date,key,index=null,kind=null)=>{
+      if(date && date!==stateRef.current?.date && !await go(date)) return
+      setError(''); setModal({key,index,kind})
+    }}
   const warning = error&&<div className="notice" role="alert">{error}<button type="button" onClick={()=>go(state.date)}>Обновить</button><button type="button" aria-label="Скрыть" onClick={()=>setError('')}><X size={16}/></button></div>
   return <>
     <header><div className="shell row spread">
@@ -418,7 +452,7 @@ function App() {
       </aside>
       <article>
         {!modal&&warning}
-        {tab===0?<Diary {...common}/>:tab===1?<Goals {...common}/>:tab===2?<Stats {...common}/>:<Coach {...common}/>}
+        {tab===0?<Diary {...common}/>:tab===1?<Goals {...common}/>:tab===2?<Finance {...common}/>:tab===3?<Stats {...common}/>:<Coach {...common}/>}
       </article>
     </main>
     {modal&&<Editor key={`${modal.key}-${modal.index}`} {...common} modal={modal} close={()=>{setModal(null);setError('')}} exportFile={()=>run('export')} warning={warning}/>}

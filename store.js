@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { blankDay, defaultSettings, expenses, habitCounts, localDate, localTime, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, shift, sleepMinutes, total } from './shared.js'
+import { blankDay, classifyMoney, defaultSettings, expenses, habitCounts, localDate, localTime, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, shift, sleepMinutes, total } from './shared.js'
 
 export class Problem extends Error {
   constructor(message, status = 400) { super(message); this.status = status }
@@ -9,7 +9,8 @@ export class Problem extends Error {
 export const dayKey = z.iso.date().refine(d => d >= '1900-01-01' && d <= localDate())
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
 const label = z.string().trim().min(1).max(200)
-const money = z.object({kind: z.enum(['income','expense']), amount: z.int().positive().max(1e11), text: z.string().max(200)})
+const money = z.object({kind: z.enum(['income','expense']), amount: z.int().positive().max(1e11), text: z.string().max(200),
+  category: z.string().max(40).optional(), subcategory: z.string().max(40).optional()})
 const price = z.int().min(0).max(1e11)
 const drink = z.object({time, amount: z.number().positive().max(100000), text: label,
   cost:price.nullish(),addExpense:z.boolean().default(false)})
@@ -66,7 +67,9 @@ export function openStore(path) {
     const row = db.prepare('SELECT * FROM records WHERE type=? AND date=?').get(type, key(type,date))
     if (!row) return {value:defaults[type](),version:0}
     const value = JSON.parse(row.value)
-    return {value:type==='goals'?value:{...defaults[type](),...value},version:row.version}
+    const merged = type==='goals'?value:{...defaults[type](),...value}
+    if (type==='day' && Array.isArray(merged.money)) merged.money = merged.money.map(classifyMoney)
+    return {value:merged,version:row.version}
   }
   function save({type, date, value, version}, estimate) {
     const data = schemas[type].parse(value)
@@ -75,12 +78,17 @@ export function openStore(path) {
     if (type==='day') {
       const sameMenu = JSON.stringify(menuFor(old.value))===JSON.stringify(menuFor(data))
       data.nutrition = estimate ? nutrition.parse(estimate) : sameMenu ? old.value.nutrition : null
+      data.money = data.money.map(classifyMoney)
     }
     db.prepare('INSERT OR REPLACE INTO records VALUES (?,?,?,?)').run(type,key(type,date),JSON.stringify(data),version+1)
   }
   function records(type, start, end) {
     const rows = db.prepare('SELECT date,value FROM records WHERE type=? AND date BETWEEN ? AND ? ORDER BY date').all(type,start,end)
-    return Object.fromEntries(rows.map(r => [r.date,JSON.parse(r.value)]))
+    return Object.fromEntries(rows.map(r => {
+      const value = JSON.parse(r.value)
+      if (type==='day' && Array.isArray(value.money)) value.money = value.money.map(classifyMoney)
+      return [r.date, value]
+    }))
   }
   const history = limit => db.prepare('SELECT * FROM chat ORDER BY id DESC LIMIT ?').all(limit).reverse()
   function snapshot(date) {
@@ -89,7 +97,7 @@ export function openStore(path) {
     return {
       today: localDate(), date, time: localTime(), zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       day: get('day',date), goals: get('goals',date), settings: get('settings'),
-      days: records('day',shift(start,-14),end), weeks: records('goals',monday(start),end), history: history(30)
+      days: records('day','0000-01-01','9999-12-31'), weeks: records('goals',monday(start),end), history: history(30)
     }
   }
   function draft(date, value) {
@@ -97,6 +105,10 @@ export function openStore(path) {
     db.prepare('DELETE FROM drafts WHERE expires<=?').run(Date.now())
     db.prepare('INSERT INTO drafts VALUES(?,?,?,?)').run(id,date,JSON.stringify(action.parse(value)),Date.now()+1800000)
     return id
+  }
+  function getDraft(id) {
+    const row = db.prepare('SELECT value FROM drafts WHERE id=? AND expires>?').get(id, Date.now())
+    return row ? JSON.parse(row.value) : null
   }
   function resolve(id, accept, category) {
     const row = db.prepare('SELECT * FROM drafts WHERE id=? AND expires>?').get(id,Date.now())
@@ -116,7 +128,7 @@ export function openStore(path) {
           case 'goal':
             if (value.length >= 5) throw new Problem('На этой неделе уже 5 целей.')
             value.push({text:a.text,done:false}); break
-          case 'income': case 'expense': value.money.push({...a,text:category??a.text}); break
+          case 'income': case 'expense': value.money.push(classifyMoney(category?{...a,category,subcategory:undefined}:a)); break
           case 'drink': value.drinks.push(a); break
           case 'smoke': value.smoking.push(a); break
           case 'water': value.water = (value.water??0)+a.amount; break
@@ -155,7 +167,7 @@ export function openStore(path) {
       const counts = habitCounts(d)
       const cells = d ? [yes(d.sleep),d.meals||d.closed?d.meals:'',d.foodNote,yes(d.workout),d.workoutNote,d.hours,
         total(d.money,'income')/100,expenses(d)/100,
-        d.money.map(e=>`${e.kind==='income'?'Доход':'Расход'} ${e.amount/100} ${e.text}`).join('; '),
+        d.money.map(e=>`${e.kind==='income'?'Доход':'Расход'} ${e.amount/100} ${e.category||''} ${e.subcategory||''} ${e.text}`).join('; '),
         counts[1],list(d.smoking),list(d.drinks),d.notes] : Array(13).fill('')
       rows.push([date,...cells,goals,...mealKeys.map(k=>d?.mealDetails?.[k]===''?'Да':d?.mealDetails?.[k]??''),
         yes(d?.warmup??null),d?.warmupNote??'',d?.bedtime,d?.wake,d&&sleepMinutes(d),d?.sleepQuality,d?.water,d?.weight,
@@ -164,7 +176,7 @@ export function openStore(path) {
     const cell = s => `"${/^\s*[+=@-]/.test(s) ? "'" : ''}${String(s??'').replaceAll('"','""')}"`
     return '\ufeff'+rows.map(row=>row.map(cell).join(';')).join('\r\n')
   }
-  return {get,save,snapshot,records,history,draft,resolve,applyEntries,csv,meta,setMeta,
+  return {get,save,snapshot,records,history,draft,getDraft,resolve,applyEntries,csv,meta,setMeta,
     log: (date,q,a) => db.prepare('INSERT INTO chat(date,question,answer) VALUES(?,?,?)').run(date,q,a),
     close: () => db.close()}
 }

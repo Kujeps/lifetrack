@@ -102,7 +102,8 @@ test('Текстовые события подтверждаются отдел�
   assert.equal(d.water,250)
   assert.equal(d.smoking[0].product,'neo')
   assert.equal(d.money[0].amount,15000)
-  assert.equal(d.money[0].text,'Продукты')
+  assert.equal(d.money[0].text,'еда')
+  assert.equal(d.money[0].category,'Еда')
   assert.equal(d.mealDetails.lunch,'Салат')
 })
 test('Завершение отключает напоминание, но не воскресный разбор. Повтор не отправляется',async t=>{

@@ -174,6 +174,35 @@ article { min-width: 0 }
 .bars .row:last-child i { background:#ed8b99 }
 .topics { display:flex; flex-wrap:wrap; gap:8px }
 .topics button { border-radius:12px; padding:10px 12px; font-size:14px }
+.financePeriods { width:100% }
+.financeHero { display:flex; flex-direction:column; gap:16px }
+.financeHero > .row span { color:var(--muted); font-size:14px }
+.financeTotals { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+.financeTotals > div { display:flex; flex-direction:column; gap:4px }
+.financeTotals span { color:var(--muted); font-size:14px }
+.financeTotals small { font-size:12px }
+.financeBars { display:flex; align-items:flex-end; gap:4px; min-height:148px; overflow-x:auto; padding-bottom:4px }
+.financeBar { flex:1 0 18px; min-width:18px; display:flex; flex-direction:column; align-items:center; gap:6px }
+.financePair { width:100%; height:120px; display:flex; align-items:flex-end; justify-content:center; gap:2px }
+.financePair i { display:block; width:45%; min-height:2px; border-radius:6px 6px 2px 2px }
+.financePair .in { background:#3cb589 }
+.financePair .out { background:#e07a88 }
+.financeBar small { font-size:10px; color:var(--muted) }
+.financeCat { display:flex; flex-direction:column; gap:8px }
+.financeCat > button { display:block; width:100%; text-align:left }
+.financeCat .track { margin-top:8px }
+.financeCat .track i { background:#e07a88 }
+.financeCat.income .track i { background:#3cb589 }
+.financeCat > button.financeSub { display:flex; width:100%; justify-content:space-between; align-items:center; gap:12px; padding:4px 0 4px 12px; color:var(--muted); font-size:13px; font-weight:550 }
+.financeSub small { margin-left:auto; font-weight:690 }
+.financePage select { width:100%; min-height:47px; border:1px solid #e8e8f0; border-radius:13px; padding:12px; background:#f6f6fa; font:inherit }
+dialog select { width:100%; min-height:47px; margin-top:8px; border:1px solid #e8e8f0; border-radius:13px; padding:12px; background:#f6f6fa; font:inherit }
+.financeSearch { position:relative }
+.financeSearch svg { position:absolute; left:12px; top:22px; color:var(--muted) }
+.financeSearch input { padding-left:38px; margin-top:0 }
+.financeRow { width:100%; justify-content:space-between; text-align:left; padding:12px 0; border-top:1px solid var(--line) }
+.financeRow span { display:flex; flex-direction:column; gap:3px; min-width:0 }
+.financeRow strong { font-size:16px }
 .history p { color:inherit; white-space:pre-wrap }
 .history b { overflow-wrap:anywhere; color:var(--accent) }
 dialog { width:min(92%,440px); padding:0; border:0; color:inherit; border-radius:23px; max-height:90dvh }
@@ -222,7 +251,7 @@ input[type=checkbox] { width:21px; margin:0 0 0 auto; accent-color:var(--accent)
   .brand svg { width:30px }
   .settings { background:#fff; width:39px; height:39px; border:1px solid var(--line) }
   nav { position:fixed; z-index:3; left:0; right:0; bottom:0; padding:8px 6px calc(8px + env(safe-area-inset-bottom)); background:#fffffff7; border-top:1px solid #e8e7f1; box-shadow:0 -5px 22px #27204c06; gap:0 }
-  nav button { flex:1; flex-direction:column; font-size:11.5px; gap:5px; padding:6px 2px; border-radius:16px }
+  nav button { flex:1; flex-direction:column; font-size:10.5px; gap:5px; padding:6px 1px; border-radius:16px }
   nav svg { width:22px; height:22px }
   nav .current { background:none }
   nav .current svg { stroke-width:2.4 }
