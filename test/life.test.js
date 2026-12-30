@@ -221,6 +221,18 @@ test('OpenRouter: если основная модель молчит, отве�
   assert.deepEqual(seen[0],['google/gemini-3.5-flash-lite','google/gemini-3.5-flash','google/gemini-3.8-flash'])
   assert.equal(seen[1][0],'google/gemini-3.5-flash')
 })
+test('Завтрак без kind всё равно пишется в питание',async t=>{
+  const db = fixture(t)
+  const coach = createCoach(db,{OPENROUTER_API_KEY:'test', MODEL:'google/gemini-3.5-flash-lite'})
+  t.mock.method(globalThis,'fetch',async ()=>Response.json({choices:[{message:{content:'{"entries":[{"text":"100г овсяных хлопьев на молоке с 1 столовой ложкой сахара и 1 яйцо, чай"}]}'}}]}))
+  const phrase = 'позавтракал сварил 100г овсяных хлопьев на молоке с 1 столовой ложкой сахара и 1 яйцо сьел и чай попил'
+  const entries = await coach.parseEntries(phrase,'09:00')
+  assert.equal(entries.length,1)
+  assert.equal(entries[0].kind,'breakfast')
+  assert.match(entries[0].text,/овсян/)
+  db.applyEntries(date,entries)
+  assert.match(db.get('day',date).value.mealDetails.breakfast,/овсян/)
+})
 test('Бот: команды, голосовое → распознавание → подтверждение, AI-контекст и напоминание',async t=>{
   const db = fixture(t)
   const bot = createBot(db,createCoach(db,config),config)

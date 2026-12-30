@@ -1,6 +1,22 @@
 import { action, nutrition, Problem } from './store.js'
-import { classifyMoney, financeCatalog, looksLikeSecret, parseCrypto } from './shared.js'
+import { classifyMoney, financeCatalog, looksLikeSecret, mealKeys, parseCrypto } from './shared.js'
 import { menuFor, monday, shift, range, summary, weekComparison } from './shared.js'
+
+function mealFrom(text) {
+  const value = String(text || '').toLowerCase().replaceAll('ё', 'е')
+  if (/позавтрак|завтрак/.test(value)) return 'breakfast'
+  if (/пообед|обед/.test(value)) return 'lunch'
+  if (/поужин|ужин/.test(value)) return 'dinner'
+  if (/перекус/.test(value)) return 'snacks'
+  return null
+}
+function asking(text) {
+  const value = String(text || '').trim()
+  return /\?$/.test(value) || /^(что|как|почему|зачем|можно ли)\b/i.test(value)
+}
+function mealEntry(kind, text) {
+  return {kind, text: String(text || '').trim().slice(0, 200)}
+}
 
 const defaultFallbacks = ['google/gemini-3.5-flash', 'google/gemini-3.8-flash', 'google/gemini-2.5-flash-lite']
 function modelChain(config) {
@@ -123,6 +139,9 @@ smoke (amount число, product строго neo для стиков или ci
 water (amount в мл, добавление), weight (amount кг), bedtime или wake (time в HH:MM),
 mood, energy, stress или sleepQuality (amount от 1 до 5, только явно названная оценка),
 breakfast, lunch, dinner или snacks (text блюда и количество), goal, warmup, workout или note (text подробности).
+Для еды всегда указывай kind. «Позавтракал», «завтрак» — breakfast; обед — lunch; ужин — dinner.
+Весь состав одного приёма пищи, включая чай или кофе без объёма, пиши одной записью breakfast/lunch/dinner.
+Не возвращай запись еды без kind. Пример: «позавтракал овсянку и чай» → {"entries":[{"kind":"breakfast","text":"овсянка, чай"}]}.
 warmup — сделанная зарядка, workout — выполненная основная тренировка, например бег или зал.
 Сохрани в text упражнения, длительность и самочувствие, если названы. Не отмечай планы или пропуски как выполненные.
 Для drink и smoke time в формате HH:MM или ${time} при отсутствии времени.
@@ -132,9 +151,30 @@ warmup — сделанная зарядка, workout — выполненная
       {role:'user',content:transcript}
     ],true)
     const json = parseJSON(raw)
-    if (typeof json?.question === 'string') throw new Problem(json.question.slice(0,400))
-    const entries = json?.entries ?? [json]
+    const meal = asking(transcript) ? null : mealFrom(transcript)
+    if (typeof json?.question === 'string') {
+      if (meal) return [action.parse(mealEntry(meal, transcript))]
+      throw new Problem(json.question.slice(0,400))
+    }
+    let entries = json?.entries ?? [json]
     if (!Array.isArray(entries) || entries.length>10) throw new Problem('Отправьте до 10 записей за раз.')
+    entries = entries.map(value => {
+      if (!value || typeof value !== 'object') return value
+      const next = {...value}
+      if (!next.kind && meal && next.text) next.kind = meal
+      if ([...mealKeys, 'snacks'].includes(next.kind) && !String(next.text || '').trim())
+        next.text = transcript.trim().slice(0, 200)
+      return next
+    })
+    const looseDrinks = entries.filter(value => value?.kind === 'drink' && !(Number(value.amount) > 0))
+    if (looseDrinks.length) {
+      entries = entries.filter(value => !(value?.kind === 'drink' && !(Number(value.amount) > 0)))
+      const extra = looseDrinks.map(value => value.text).filter(Boolean).join(', ')
+      const host = entries.find(value => [...mealKeys, 'snacks'].includes(value?.kind))
+      if (host && extra) host.text = [host.text, extra].filter(Boolean).join(', ').slice(0, 200)
+      else if (meal && extra) entries.push(mealEntry(meal, extra))
+    }
+    if (!entries.length && meal) entries = [mealEntry(meal, transcript)]
     return entries.map(value=>{
       if (['income','expense'].includes(value?.kind)) {
         value.amount = Math.round(value.amount * 100)
