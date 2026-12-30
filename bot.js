@@ -15,7 +15,7 @@ const kinds = {income:'Доход',expense:'Расход',drink:'Алкогол�
 export function describe(a) {
   if (a.kind==='crypto_income') return `Криптопоступление: ${a.amount} ${a.asset} → ${a.wallet}`
   if (a.kind==='crypto_transfer') return `Криптоперевод: ${a.all ? 'все ' : ''}${a.amount || ''} ${a.asset} ${a.from} → ${a.to}`.replace(/\s+/g,' ')
-  if (a.kind==='crypto_trade') return `Покупка монеты: ${a.spend} ${a.spendAsset} → ${a.asset} на ${a.wallet}`
+  if (a.kind==='crypto_trade') return `Покупка ${a.asset}: ${a.spend ? `${a.spend} ${a.spendAsset}` : `${a.amount} ${a.asset}`} на ${a.wallet}`
   if (a.kind==='crypto_address') return `Адрес кошелька: ${a.wallet} · ${a.address}`
   if (a.kind==='crypto_sync') return 'Сверка криптосчетов по адресам и курсу'
   const money = ['expense','income'].includes(a.kind)
@@ -86,6 +86,7 @@ export function createBot(store, coach, config) {
       const list = Object.keys(financeCatalog[draft?.kind] || financeCatalog.expense)
       const category = /^cat\d+$/.test(mode) ? list[Number(mode.slice(3))] : undefined
       const accepted = mode === 'save' || !!category
+      if (accepted && draft?.kind === 'crypto_trade') await store.refreshMarket({addresses:false, force:true}).catch(()=>{})
       store.resolve(id,accepted,category)
       let note = ''
       if (accepted && draft?.kind?.startsWith('crypto_')) {

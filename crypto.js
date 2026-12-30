@@ -129,5 +129,5 @@ export async function syncAccounts(accounts, {rates = true, addresses = true} = 
   }
   if (addressError) throw addressError
   if (rateError && !next.rates.USDT && !synced) throw rateError instanceof Problem ? rateError : new Problem('Не удалось обновить курс. Повторите позже.', 502)
-  return next
+  return normalizeAccounts(next)
 }

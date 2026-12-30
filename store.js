@@ -57,6 +57,13 @@ const schemas = {
         amount: z.string().regex(/^\d+(\.\d+)?$/)
       })).max(12).default([])
     })).max(40).default([]),
+    lots: z.array(z.object({
+      id: z.string().trim().min(1).max(40),
+      wallet: z.string().trim().min(1).max(40),
+      asset: z.enum(['BTC','ETH','BNB','TRX']),
+      amount: z.string().regex(/^\d+(\.\d+)?$/),
+      cost: z.int().min(0).max(1e11)
+    })).max(200).default([]),
     rates: z.object({
       USD: z.number().nonnegative().default(0), USDT: z.number().nonnegative().default(0),
       BTC: z.number().nonnegative().default(0), ETH: z.number().nonnegative().default(0),
@@ -87,7 +94,7 @@ export const action = z.discriminatedUnion('kind', [
   z.object({kind: z.enum(['goal','note','warmup','workout']), text: label}),
   z.object({kind:z.literal('crypto_income'), asset:z.enum(['USDT','BTC','ETH','BNB','TRX']), amount:coinAmount, wallet:label, text:z.string().max(200).optional()}),
   z.object({kind:z.literal('crypto_transfer'), asset:z.enum(['USDT','BTC','ETH','BNB','TRX']), amount:coinAmount.optional(), from:label, to:label, all:z.boolean().optional(), text:z.string().max(200).optional()}),
-  z.object({kind:z.literal('crypto_trade'), asset:z.enum(['USDT','BTC','ETH','BNB','TRX']), spend:coinAmount, spendAsset:z.enum(['USDT','BTC','ETH','BNB','TRX']).default('USDT'), wallet:label, amount:coinAmount.optional(), text:z.string().max(200).optional()}),
+  z.object({kind:z.literal('crypto_trade'), asset:z.enum(['BTC','ETH','BNB','TRX']), spend:coinAmount.optional(), spendAsset:z.enum(['USDT','BTC','ETH','BNB','TRX']).default('USDT'), wallet:label, amount:coinAmount.optional(), text:z.string().max(200).optional()}).refine(value => value.spend || value.amount),
   z.object({kind:z.literal('crypto_address'), wallet:label, address:z.string().trim().min(20).max(90)}),
   z.object({kind:z.literal('crypto_sync')})
 ])

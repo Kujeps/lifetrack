@@ -26,8 +26,10 @@ export const defaultAccounts = () => ({
     {id:'bybit', name:'Bybit', coins:[{asset:'USDT', amount:'0'}, {asset:'BTC', amount:'0'}], address:'', addresses:[]},
     {id:'trust', name:'Trust Wallet', coins:[{asset:'USDT', amount:'0'}, {asset:'BTC', amount:'0'}], address:'', addresses:[]}
   ],
-  rates: {USD:0, USDT:0, BTC:0, ETH:0, BNB:0, TRX:0, updated:null}
+  rates: {USD:0, USDT:0, BTC:0, ETH:0, BNB:0, TRX:0, updated:null},
+  lots: []
 })
+export const investAssets = ['BTC', 'ETH', 'BNB', 'TRX']
 const cleanAmount = value => String(value ?? '0').trim().replace(',', '.')
 export function coinUnits(amount, asset) {
   const decimals = coinInfo[asset]?.decimals ?? 8
@@ -66,6 +68,85 @@ export function coinsToRub(amount, asset, rates) {
 export function walletTotal(wallet, rates) {
   return (wallet?.coins || []).reduce((sum, coin) => sum + coinsToRub(coin.amount, coin.asset, rates), 0)
 }
+const lotId = () => `l-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+function cleanLots(raw = []) {
+  return (Array.isArray(raw) ? raw : []).filter(lot => investAssets.includes(lot.asset) && coinUnits(lot.amount || 0, lot.asset) > 0n)
+    .map(lot => ({id: lot.id || lotId(), wallet: lot.wallet, asset: lot.asset, amount: formatCoin(lot.amount), cost: Math.max(0, Math.round(Number(lot.cost) || 0))}))
+}
+function lotsOf(accounts, wallet, asset) {
+  return (accounts.lots || []).filter(lot => lot.wallet === wallet && lot.asset === asset)
+}
+function lotAmount(lots, asset) {
+  return lots.reduce((sum, lot) => addCoins(sum, lot.amount, asset), '0')
+}
+function lotCost(lots) {
+  return lots.reduce((sum, lot) => sum + (lot.cost || 0), 0)
+}
+export function investValue(accounts, walletId = null) {
+  const data = accounts.lots ? accounts : normalizeAccounts(accounts)
+  const lots = (data.lots || []).filter(lot => !walletId || lot.wallet === walletId)
+  const cost = lotCost(lots)
+  const current = lots.reduce((sum, lot) => sum + coinsToRub(lot.amount, lot.asset, data.rates), 0)
+  return {cost, current, pnl: current - cost}
+}
+export function reconcileLots(accounts) {
+  const lots = cleanLots(accounts.lots)
+  for (const wallet of accounts.wallets) {
+    for (const asset of investAssets) {
+      const held = wallet.coins.find(coin => coin.asset === asset)?.amount || '0'
+      const own = lots.filter(lot => lot.wallet === wallet.id && lot.asset === asset)
+      const tracked = lotAmount(own, asset)
+      const diff = coinUnits(held, asset) - coinUnits(tracked, asset)
+      if (diff > 0n) {
+        const amount = fromUnits(diff, asset)
+        lots.push({id: lotId(), wallet: wallet.id, asset, amount, cost: coinsToRub(amount, asset, accounts.rates)})
+      } else if (diff < 0n) {
+        let left = -diff
+        for (const lot of own) {
+          if (left <= 0n) break
+          const units = coinUnits(lot.amount, asset)
+          if (units <= left) {
+            lot.amount = '0'
+            left -= units
+          } else {
+            const remain = units - left
+            lot.cost = Math.round(lot.cost * Number(remain) / Number(units))
+            lot.amount = fromUnits(remain, asset)
+            left = 0n
+          }
+        }
+      }
+    }
+  }
+  accounts.lots = lots.filter(lot => coinUnits(lot.amount, lot.asset) > 0n && accounts.wallets.some(wallet => wallet.id === lot.wallet))
+  return accounts
+}
+function addLot(accounts, wallet, asset, amount, cost) {
+  if (!investAssets.includes(asset) || coinUnits(amount, asset) <= 0n) return
+  accounts.lots = [...(accounts.lots || []), {id: lotId(), wallet, asset, amount: formatCoin(amount), cost: Math.max(0, Math.round(cost || 0))}]
+}
+function moveLots(accounts, from, to, asset, amount) {
+  if (!investAssets.includes(asset)) return
+  let left = coinUnits(amount, asset)
+  const moved = []
+  for (const lot of accounts.lots || []) {
+    if (left <= 0n || lot.wallet !== from || lot.asset !== asset) continue
+    const units = coinUnits(lot.amount, asset)
+    if (units <= left) {
+      lot.wallet = to
+      left -= units
+    } else {
+      const take = left
+      const remain = units - take
+      const takeCost = Math.round(lot.cost * Number(take) / Number(units))
+      moved.push({id: lotId(), wallet: to, asset, amount: fromUnits(take, asset), cost: takeCost})
+      lot.amount = fromUnits(remain, asset)
+      lot.cost -= takeCost
+      left = 0n
+    }
+  }
+  accounts.lots = [...(accounts.lots || []).filter(lot => coinUnits(lot.amount, lot.asset) > 0n), ...moved]
+}
 export function normalizeAccounts(raw = {}) {
   const base = defaultAccounts()
   const items = (raw.items?.length ? raw.items : base.items)
@@ -80,7 +161,7 @@ export function normalizeAccounts(raw = {}) {
     }
   })
   for (const wallet of base.wallets) if (!wallets.some(row => row.id === wallet.id)) wallets.push({...wallet, coins: wallet.coins.map(coin => ({...coin}))})
-  return {items, wallets, rates: {...base.rates, ...raw.rates}}
+  return reconcileLots({items, wallets, rates: {...base.rates, ...raw.rates}, lots: cleanLots(raw.lots)})
 }
 export function accountTotal(accounts) {
   const data = normalizeAccounts(accounts)
@@ -144,16 +225,19 @@ export function applyCrypto(accounts, op) {
     const wallet = touch(op.wallet)
     setCoin(wallet, op.asset, addCoins(coinOf(wallet, op.asset).amount, op.amount, op.asset))
     const rub = coinsToRub(op.amount, op.asset, data.rates)
-    return {accounts: data, money: rub ? {kind:'income', amount: rub, text: op.text || `${formatCoin(op.amount)} ${op.asset} · ${wallet.name}`, category:'Работа', subcategory:'Фриланс'} : null}
+    addLot(data, wallet.id, op.asset, op.amount, rub)
+    return {accounts: reconcileLots(data), money: rub ? {kind:'income', amount: rub, text: op.text || `${formatCoin(op.amount)} ${op.asset} · ${wallet.name}`, category:'Работа', subcategory:'Фриланс'} : null}
   }
   if (op.kind === 'crypto_trade') {
     const wallet = touch(op.wallet)
     const spendAsset = op.spendAsset || 'USDT'
-    setCoin(wallet, spendAsset, subCoins(coinOf(wallet, spendAsset).amount, op.spend, spendAsset))
-    const bought = op.amount || formatCoin(Number(op.spend) * coinRate(spendAsset, data.rates) / (coinRate(op.asset, data.rates) || 1))
-    if (!coinRate(op.asset, data.rates)) throw new Error('Нет курса для покупки. Подождите обновления курса.')
+    if (!coinRate(op.asset, data.rates) || !coinRate(spendAsset, data.rates)) throw new Error('Нет курса для покупки. Подождите обновления курса.')
+    const bought = op.amount || formatCoin(Number(op.spend) * coinRate(spendAsset, data.rates) / coinRate(op.asset, data.rates))
+    const spend = op.spend || formatCoin(Number(bought) * coinRate(op.asset, data.rates) / coinRate(spendAsset, data.rates))
+    setCoin(wallet, spendAsset, subCoins(coinOf(wallet, spendAsset).amount, spend, spendAsset))
     setCoin(wallet, op.asset, addCoins(coinOf(wallet, op.asset).amount, bought, op.asset))
-    return {accounts: data, bought}
+    addLot(data, wallet.id, op.asset, bought, coinsToRub(spend, spendAsset, data.rates))
+    return {accounts: reconcileLots(data), bought, spend}
   }
   if (op.kind === 'crypto_transfer') {
     const fromId = touch(op.from).id
@@ -163,7 +247,8 @@ export function applyCrypto(accounts, op) {
     const amount = op.all ? coinOf(from, op.asset).amount : op.amount
     setCoin(from, op.asset, subCoins(coinOf(from, op.asset).amount, amount, op.asset))
     setCoin(to, op.asset, addCoins(coinOf(to, op.asset).amount, amount, op.asset))
-    return {accounts: data}
+    moveLots(data, from.id, to.id, op.asset, amount)
+    return {accounts: reconcileLots(data)}
   }
   if (op.kind === 'crypto_address') {
     const wallet = touch(op.wallet)
@@ -219,10 +304,15 @@ export function parseCrypto(text) {
   const walletHint = hay.match(/кошел[её]к[а-я]*\s+([a-zа-я0-9-]+)/)?.[1]
   const onBybit = /байбит|bybit/.test(hay)
   const onTrust = /траст|trust/.test(hay)
+  const buyAsset = /эфир|ethereum|\beth\b/.test(hay) ? 'ETH' : /биткоин|bitcoin|\bbtc\b/.test(hay) ? 'BTC' : /\bbnb\b|бнб/.test(hay) ? 'BNB' : /\btrx\b|трон/.test(hay) ? 'TRX' : null
+  const coinBuy = buyAsset && hay.match(new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*(?:${buyAsset === 'BTC' ? 'btc|биткоин\\w*' : buyAsset === 'ETH' ? 'eth|эфир\\w*' : buyAsset === 'BNB' ? 'bnb|бнб' : 'trx|трон\\w*'})`))
   const entries = []
-  if (/(купил|покуп)/.test(hay) && /(биткоин|btc)/.test(hay) && amount) {
-    entries.push({kind:'crypto_trade', wallet: onBybit || !onTrust ? 'bybit' : 'trust', spend: amount[1].replace(',', '.'), spendAsset:'USDT', asset:'BTC', text: raw})
-    if (/(перевел|перевёл|отправ)/.test(hay)) entries.push({kind:'crypto_transfer', asset:'BTC', from: onBybit || !onTrust ? 'bybit' : 'trust', to: walletHint || (onTrust ? 'trust' : 'копилка'), all:true, text: raw})
+  if (/(купил|покуп|инвест)/.test(hay) && buyAsset && (amount || coinBuy)) {
+    const trade = {kind:'crypto_trade', wallet: onBybit || !onTrust ? 'bybit' : 'trust', spendAsset:'USDT', asset: buyAsset, text: raw}
+    if (amount) trade.spend = amount[1].replace(',', '.')
+    if (coinBuy) trade.amount = coinBuy[1].replace(',', '.')
+    entries.push(trade)
+    if (/(перевел|перевёл|отправ)/.test(hay)) entries.push({kind:'crypto_transfer', asset: buyAsset, from: onBybit || !onTrust ? 'bybit' : 'trust', to: walletHint || (onTrust ? 'trust' : 'копилка'), all:true, text: raw})
     return entries
   }
   if (/(перевел|перевёл|отправ)/.test(hay) && amount) {

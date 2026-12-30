@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { authorized } from '../api.js'
 import { dayKey, openStore } from '../store.js'
-import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, sortFinance, classifyMoney, defaultAccounts, accountTotal, accountGroups, parseCrypto, applyCrypto, fromUnits, detectChain, walletAddresses } from '../shared.js'
+import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, sortFinance, classifyMoney, defaultAccounts, accountTotal, accountGroups, parseCrypto, applyCrypto, fromUnits, detectChain, walletAddresses, investValue, normalizeAccounts } from '../shared.js'
 import { createBot, describe } from '../bot.js'
 import { createCoach } from '../ai.js'
 
@@ -79,6 +79,8 @@ test('Крипта: фразы бота, перевод, покупка и то�
   assert.deepEqual(parseCrypto('получил оплату 300 долларов на байбит').map(row=>row.kind),['crypto_income'])
   assert.equal(parseCrypto('перевел 300 долларов с байбита на траствалет кошелёк копилка')[0].to,'копилка')
   assert.deepEqual(parseCrypto('купил биткоина на 100$ на байбите и перевел их на траствалет кошелек копилка').map(row=>row.kind),['crypto_trade','crypto_transfer'])
+  assert.equal(parseCrypto('купил эфира на 50$ на байбите')[0].asset,'ETH')
+  assert.equal(parseCrypto('купил 0.01 биткоина на байбите')[0].amount,'0.01')
   assert.equal(fromUnits(1234567n,'USDT'),'1.234567')
   let accounts = defaultAccounts()
   accounts.rates = {USD:80, USDT:80, BTC:4000000, ETH:0, BNB:0, TRX:0, updated:'2026-12-30'}
@@ -95,6 +97,17 @@ test('Крипта: фразы бота, перевод, покупка и то�
   accounts = applyCrypto(accounts, {kind:'crypto_address', wallet:'копилка', address:'0xd48ce6ca69c1cc3430b0c863d94a6b5ef6ca1285'}).accounts
   accounts = applyCrypto(accounts, {kind:'crypto_address', wallet:'копилка', address:'bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh'}).accounts
   assert.deepEqual(walletAddresses(accounts.wallets.find(wallet=>wallet.name==='Копилка' || wallet.name==='копилка')), ['0xd48ce6ca69c1cc3430b0c863d94a6b5ef6ca1285','bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh'])
+  accounts.rates = {USD:80, USDT:80, BTC:4000000, ETH:200000, BNB:0, TRX:0, updated:'2026-12-30'}
+  accounts = applyCrypto(accounts, {kind:'crypto_income', asset:'USDT', amount:'200', wallet:'bybit'}).accounts
+  accounts = applyCrypto(accounts, {kind:'crypto_trade', asset:'BTC', spend:'100', wallet:'bybit'}).accounts
+  const bought = accounts.wallets.find(wallet=>wallet.id==='bybit').coins.find(coin=>coin.asset==='BTC').amount
+  assert.equal(bought,'0.002')
+  assert.equal(investValue(accounts,'bybit').cost,800000)
+  accounts.rates = {...accounts.rates, BTC:5000000}
+  assert.equal(investValue(normalizeAccounts(accounts),'bybit').pnl,200000)
+  accounts = applyCrypto(accounts, {kind:'crypto_transfer', asset:'BTC', amount:'0.002', from:'bybit', to:'копилка'}).accounts
+  assert.equal(investValue(accounts,'bybit').cost,0)
+  assert.equal(investValue(accounts, accounts.wallets.find(wallet=>wallet.name==='Копилка' || wallet.name==='копилка').id).cost,800000)
 })
 test('Старые денежные записи получают категорию при чтении',t=>{
   const db = fixture(t)

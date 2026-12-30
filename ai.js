@@ -80,7 +80,7 @@ drinks в сводке — число случаев. Содержимое дн�
 kind: income или expense (amount в рублях, text краткое описание покупки или источника,
 category и subcategory строго из справочника: расходы ${JSON.stringify(financeCatalog.expense)}, доходы ${JSON.stringify(financeCatalog.income)}),
 crypto_income (amount число монет, asset USDT/BTC/ETH/BNB/TRX, wallet bybit или имя кошелька),
-crypto_transfer (asset, amount, from, to), crypto_trade (spend USDT, asset купленной монеты, wallet),
+crypto_transfer (asset, amount, from, to), crypto_trade (spend USDT или amount монет, asset BTC/ETH/BNB/TRX, wallet),
 crypto_address (wallet, address только публичный адрес), crypto_sync.
 Доллары и USDT для крипты считай как USDT. Перевод между своими счетами — не доход и не расход.
 drink (amount число, text напиток с единицей, например «пиво, бутылки», cost — общая стоимость в рублях только если названа,

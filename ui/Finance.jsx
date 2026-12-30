@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react'
 import {ArrowDownRight, ArrowUpRight, Plus, Search, Wallet, X} from 'lucide-react'
-import {accountGroups, accountTotal, financeBounds, financeRows, financeSeries, financeTotals, financeTree, formatCoin, ledger, sortFinance, walletAddresses, walletGroups, walletTotal} from '../shared.js'
+import {accountGroups, accountTotal, financeBounds, financeRows, financeSeries, financeTotals, financeTree, formatCoin, investValue, ledger, sortFinance, walletAddresses, walletGroups, walletTotal} from '../shared.js'
 
 const rub = n => `${(n / 100).toLocaleString('ru')} ₽`
 const periods = [['week', 'Неделя'], ['month', 'Месяц'], ['year', 'Год'], ['all', 'Всё']]
@@ -61,14 +61,16 @@ export default function Finance({state, openOn, open, busy, syncCrypto}) {
   const wallets = accountGroups(state.accounts?.value)
   const crypto = walletGroups(state.accounts?.value)
   const rates = state.accounts?.value?.rates || {}
+  const invested = investValue(state.accounts?.value || {})
+  const signedRub = n => `${n > 0 ? '+' : ''}${rub(n)}`
   const tiles = [
     ...wallets.flatMap(group => [
       {id: group.id, kind: 'rub', name: group.id === 'card' ? 'На карте' : group.name, hint: group.id === 'cash' ? 'Наличные' : group.id === 'card' ? 'Карта' : 'Счёт', total: group.balance, item: group},
       ...group.children.map(child => ({id: child.id, kind: 'rub', name: child.name, hint: 'Накопительный', total: child.balance, item: child}))
     ]),
     ...crypto.flatMap(group => [
-      {id: group.id, kind: 'crypto', name: group.name, hint: group.coins?.length ? group.coins.map(coin => `${formatCoin(coin.amount)} ${coin.asset}`).join(' · ') : 'Криптосчёт', total: walletTotal(group, rates), item: group},
-      ...group.children.map(child => ({id: child.id, kind: 'crypto', name: child.name, hint: child.coins?.length ? child.coins.map(coin => `${formatCoin(coin.amount)} ${coin.asset}`).join(' · ') : 'Криптосчёт', total: walletTotal(child, rates), item: child}))
+      {id: group.id, kind: 'crypto', name: group.name, hint: group.coins?.length ? group.coins.map(coin => `${formatCoin(coin.amount)} ${coin.asset}`).join(' · ') : 'Криптосчёт', total: walletTotal(group, rates), item: group, invest: investValue(state.accounts?.value || {}, group.id)},
+      ...group.children.map(child => ({id: child.id, kind: 'crypto', name: child.name, hint: child.coins?.length ? child.coins.map(coin => `${formatCoin(coin.amount)} ${coin.asset}`).join(' · ') : 'Криптосчёт', total: walletTotal(child, rates), item: child, invest: investValue(state.accounts?.value || {}, child.id)}))
     ])
   ]
   const detail = tiles.find(tile => tile.id === picked)
@@ -87,11 +89,13 @@ export default function Finance({state, openOn, open, busy, syncCrypto}) {
         </div>
       </div>
       <strong className={wealth < 0 ? 'red' : 'teal'}>{rub(wealth)}</strong>
+      {invested.cost > 0 && <p className={invested.pnl < 0 ? 'red' : 'teal'}>Инвестиции {signedRub(invested.pnl)} к цене входа</p>}
       <div className="accountTiles">{tiles.map(tile =>
         <button type="button" className="accountTile" key={tile.id} onClick={() => setPicked(tile.id)}>
           <small>{tile.hint}</small>
           <b>{tile.name}</b>
           <strong className={tile.total < 0 ? 'red' : ''}>{rub(tile.total)}</strong>
+          {tile.invest?.cost > 0 && <small className={tile.invest.pnl < 0 ? 'red' : 'teal'}>{signedRub(tile.invest.pnl)}</small>}
         </button>)}</div>
       <p>{rates.USDT ? `1 USDT = ${rates.USDT.toLocaleString('ru')} ₽. ` : 'Курс подтянется при открытии. '}Нажмите на плитку, чтобы увидеть состав счёта.</p>
     </section>
@@ -103,6 +107,11 @@ export default function Finance({state, openOn, open, busy, syncCrypto}) {
           {(detail.item.coins || []).length ? detail.item.coins.map(coin =>
             <div className="row spread" key={coin.asset}><span>{formatCoin(coin.amount)} {coin.asset}</span><b>{rub(walletTotal({coins:[coin]}, rates))}</b></div>)
             : <p>Монет пока нет.</p>}
+          {detail.invest?.cost > 0 && <>
+            <div className="row spread"><span>Цена входа</span><b>{rub(detail.invest.cost)}</b></div>
+            <div className="row spread"><span>Сейчас</span><b>{rub(detail.invest.current)}</b></div>
+            <div className="row spread"><span>Результат</span><b className={detail.invest.pnl < 0 ? 'red' : 'teal'}>{signedRub(detail.invest.pnl)}</b></div>
+          </>}
           {walletAddresses(detail.item).map(address => <p className="accountAddress" key={address}>{address}</p>)}
         </>}
         <button type="button" className="link" onClick={() => {setPicked(null); open('accounts')}}>Изменить счета</button>
