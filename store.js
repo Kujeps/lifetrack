@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { applyCrypto, blankDay, classifyMoney, defaultAccounts, defaultSettings, expenses, habitCounts, localDate, localTime, looksLikeSecret, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, normalizeAccounts, shift, sleepMinutes, total, walletAddresses } from './shared.js'
+import { applyCrypto, applyPayDelta, blankDay, classifyMoney, defaultAccounts, defaultSettings, expenses, habitCounts, localDate, localTime, looksLikeSecret, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, normalizeAccounts, payDelta, shift, sleepMinutes, total, walletAddresses } from './shared.js'
 import { syncAccounts } from './crypto.js'
 
 export class Problem extends Error {
@@ -11,7 +11,7 @@ export const dayKey = z.iso.date().refine(d => d >= '1900-01-01' && d <= localDa
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
 const label = z.string().trim().min(1).max(200)
 const money = z.object({kind: z.enum(['income','expense']), amount: z.int().positive().max(1e11), text: z.string().max(200),
-  category: z.string().max(40).optional(), subcategory: z.string().max(40).optional()})
+  category: z.string().max(40).optional(), subcategory: z.string().max(40).optional(), account: z.string().trim().min(1).max(40).optional()})
 const price = z.int().min(0).max(1e11)
 const drink = z.object({time, amount: z.number().positive().max(100000), text: label,
   cost:price.nullish(),addExpense:z.boolean().default(false)})
@@ -132,6 +132,12 @@ export function openStore(path) {
       data.money = data.money.map(classifyMoney)
     }
     db.prepare('INSERT OR REPLACE INTO records VALUES (?,?,?,?)').run(type,key(type,date),JSON.stringify(data),version+1)
+    if (type==='day') {
+      const accounts = get('accounts')
+      const next = applyPayDelta(accounts.value, payDelta(old.value.money), payDelta(data.money))
+      if (JSON.stringify(next.items) !== JSON.stringify(accounts.value.items))
+        db.prepare('INSERT OR REPLACE INTO records VALUES (?,?,?,?)').run('accounts','',JSON.stringify(next),accounts.version+1)
+    }
   }
   function records(type, start, end) {
     const rows = db.prepare('SELECT date,value FROM records WHERE type=? AND date BETWEEN ? AND ? ORDER BY date').all(type,start,end)

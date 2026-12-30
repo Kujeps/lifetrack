@@ -488,6 +488,38 @@ export function classifyMoney(entry) {
   if (!catalog[category].includes(subcategory)) subcategory = catalog[category][0]
   return {...entry, kind, category, subcategory}
 }
+export const payLabels = {cash:'наличка', card:'карта', savings:'накопительный счёт'}
+export function paySource(text) {
+  const hay = String(text || '').toLowerCase().replaceAll('ё', 'е')
+  const marks = []
+  const add = (id, rule) => {
+    const match = hay.match(rule)
+    if (match) marks.push({id, at: match.index})
+  }
+  add('savings', /накопит/)
+  add('cash', /наличк|наличн|налом|(^|[^а-я])нал([^а-я]|$)|кэш|кешем|cash/)
+  add('card', /карт(ой|е|ы|у|очк)|с карты|безнал|visa|mastercard|(^|[^а-я])мир([^а-я]|$)/)
+  if (!marks.length) return null
+  return marks.sort((a, b) => a.at - b.at).at(-1).id
+}
+export function payDelta(entries = []) {
+  const delta = {}
+  for (const entry of entries) {
+    if (!entry?.account || !(entry.amount > 0)) continue
+    const sign = entry.kind === 'income' ? 1 : -1
+    delta[entry.account] = (delta[entry.account] || 0) + sign * entry.amount
+  }
+  return delta
+}
+export function applyPayDelta(accounts, before = {}, after = {}) {
+  const next = normalizeAccounts(accounts)
+  for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const change = (after[id] || 0) - (before[id] || 0)
+    const item = next.items.find(row => row.id === id)
+    if (item && change) item.balance += change
+  }
+  return next
+}
 export function ledger(days) {
   const rows = []
   for (const date of Object.keys(days || {}).sort()) {
@@ -497,7 +529,7 @@ export function ledger(days) {
       const item = classifyMoney(entry)
       rows.push({
         id: `${date}:money:${index}`, date, index, source: 'money', kind: item.kind,
-        amount: item.amount, text: item.text || '', category: item.category, subcategory: item.subcategory, inBudget: true
+        amount: item.amount, text: item.text || '', category: item.category, subcategory: item.subcategory, account: item.account, inBudget: true
       })
     })
     ;(day.drinks || []).forEach((entry, index) => {

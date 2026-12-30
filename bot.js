@@ -1,6 +1,6 @@
 import { setTimeout as wait } from 'node:timers/promises'
 import { readFile } from 'node:fs/promises'
-import { activities, feelings, financeCatalog, financeQuestion, localDate, localTime, mealLabels, missing, monday, products, prompts } from './shared.js'
+import { activities, feelings, financeCatalog, financeQuestion, localDate, localTime, mealLabels, missing, monday, payLabels, products, prompts } from './shared.js'
 import { Problem } from './store.js'
 
 const commands = {
@@ -22,7 +22,8 @@ export function describe(a) {
   const name = a.kind==='smoke'?products[a.product??'cigarette']:kinds[a.kind]
   const cost = a.kind==='drink' && a.cost!=null && `${a.cost/100} ₽ (${a.addExpense?'добавлю в расход':'без списания'})`
   const group = money && a.category ? `${a.category}${a.subcategory?' / '+a.subcategory:''}` : ''
-  return [name+':',money ? `${a.amount/100} ₽` : a.amount, {water:'мл',weight:'кг'}[a.kind],a.text,group,a.time,cost].filter(Boolean).join(' ')
+  const purse = money && a.account ? `${a.kind==='income'?'на':'с'} ${payLabels[a.account] || a.account}` : ''
+  return [name+':',money ? `${a.amount/100} ₽` : a.amount, {water:'мл',weight:'кг'}[a.kind],a.text,group,purse,a.time,cost].filter(Boolean).join(' ')
 }
 export function createBot(store, coach, config) {
   const owner = Number(config.TELEGRAM_USER_ID)

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { authorized } from '../api.js'
 import { dayKey, openStore } from '../store.js'
-import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, financeQuestion, sortFinance, classifyMoney, defaultAccounts, accountTotal, accountGroups, parseCrypto, applyCrypto, fromUnits, detectChain, walletAddresses, investValue, normalizeAccounts } from '../shared.js'
+import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, financeQuestion, sortFinance, classifyMoney, defaultAccounts, accountTotal, accountGroups, parseCrypto, applyCrypto, fromUnits, detectChain, walletAddresses, investValue, normalizeAccounts, paySource } from '../shared.js'
 import { createBot, describe } from '../bot.js'
 import { createCoach } from '../ai.js'
 
@@ -92,6 +92,24 @@ test('Счета: общий баланс, карта с накоплениям�
   assert.equal(saved.version,1)
   assert.equal(accountTotal(saved.value),55000000)
   assert.equal(accountGroups(saved.value).find(group=>group.id==='card').total,53500000)
+})
+test('Названный счёт списывается с расхода и возвращается при удалении',t=>{
+  const db = fixture(t)
+  const start = defaultAccounts()
+  db.save({type:'accounts',date,value:{items:start.items.map(item=>item.id==='cash'?{...item,balance:100000}:item.id==='card'?{...item,balance:500000}:item)},version:0})
+  assert.equal(paySource('купил стики за 220 рублей наличкой'),'cash')
+  assert.equal(paySource('продукты 450 картой'),'card')
+  assert.equal(paySource('продукты 450'),null)
+  db.applyEntries(date,[{kind:'expense',amount:22000,text:'стики',account:'cash'}])
+  assert.equal(db.get('accounts').value.items.find(item=>item.id==='cash').balance,78000)
+  assert.equal(db.get('day',date).value.money[0].account,'cash')
+  db.applyEntries(date,[{kind:'expense',amount:45000,text:'продукты'}])
+  assert.equal(db.get('accounts').value.items.find(item=>item.id==='cash').balance,78000)
+  const day = db.get('day',date)
+  db.save({type:'day',date,value:{...day.value,money:day.value.money.filter(item=>item.account!=='cash')},version:day.version})
+  assert.equal(db.get('accounts').value.items.find(item=>item.id==='cash').balance,100000)
+  db.applyEntries(date,[{kind:'income',amount:30000,text:'возврат',account:'card'}])
+  assert.equal(db.get('accounts').value.items.find(item=>item.id==='card').balance,530000)
 })
 test('Крипта: фразы бота, перевод, покупка и точность монет',t=>{
   const db = fixture(t)
@@ -257,6 +275,7 @@ test('Покупка стиков пишется расходом, без выд
   assert.equal(entries[0].amount,22000)
   assert.equal(entries[0].category,'Привычки')
   assert.equal(entries[0].subcategory,'NEO')
+  assert.equal(entries[0].account,'cash')
   t.mock.method(globalThis,'fetch',async ()=>Response.json({choices:[{message:{content:'{"question":"Сколько стиков?"}'}}]}))
   const fallback = await coach.parseEntries(phrase,'10:20')
   assert.equal(fallback[0].kind,'expense')

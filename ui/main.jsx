@@ -8,7 +8,7 @@ import './style.css'
 import Landscape from './Landscape'
 import Finance from './Finance'
 import {HealthCards, HealthForm, HealthSettings, HealthStats, Nutrition, SleepCard, healthFields, healthTitles, readSettings} from './Health'
-import {accountGroups,accountTotal,classifyMoney,defaultAccounts,drinkExpenses,expenses,financeCatalog,formatCoin,habitCounts,normalizeAccounts,products,walletAddresses,walletGroups} from '../shared.js'
+import {accountGroups,accountTotal,classifyMoney,defaultAccounts,drinkExpenses,expenses,financeCatalog,formatCoin,habitCounts,normalizeAccounts,payLabels,paySource,products,walletAddresses,walletGroups} from '../shared.js'
 import {activities, atNoon, monday, shift, range, total, summary, prompts, mealKeys, mealLabels, mealsFor, mealFields, stepMeals} from '../shared.js'
 
 const tg = window.Telegram?.WebApp
@@ -332,6 +332,8 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
   const [moneyText,setMoneyText] = useState(existing?.text||'')
   const [moneyCategory,setMoneyCategory] = useState(guessed.category)
   const [moneySub,setMoneySub] = useState(guessed.subcategory)
+  const [payAccount,setPayAccount] = useState(existing?.account || paySource(existing?.text) || '')
+  const purses = normalizeAccounts(state.accounts?.value || defaultAccounts()).items
   const [cost,setCost] = useState(existing?.cost!=null?String(existing.cost/100):'')
   const costCents = cost==='' ? null : Math.round(Number(cost)*100)
   const possibleDuplicate = day.money.some(e=>e.kind==='expense' && e.amount===costCents)
@@ -385,7 +387,7 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
     if(key==='hours') return save('day',{...day,hours:Number(amount),hoursLogged:true})
     let value = text
     if(money||drinks||smoke) {
-      const record = money ? classifyMoney({text,kind:income?'income':'expense',amount:Math.round(Number(amount)*100),category:moneyCategory,subcategory:moneySub}) : {text,time,amount:Number(amount)}
+      const record = money ? classifyMoney({text,kind:income?'income':'expense',amount:Math.round(Number(amount)*100),category:moneyCategory,subcategory:moneySub,...(payAccount?{account:payAccount}:{})}) : {text,time,amount:Number(amount)}
       if(smoke) record.product=product
       if(drinks) Object.assign(record,{cost:costCents,addExpense:!!costCents && !!form.addExpense})
       value = existing ? list.map((entry,i)=>i===index?record:entry) : [...list,record]
@@ -455,8 +457,14 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
               setMoneyText(text)
               const next = classifyMoney({kind:income?'income':'expense',amount:1,text})
               setMoneyCategory(next.category); setMoneySub(next.subcategory)
+              const source = paySource(text)
+              if(source) setPayAccount(source)
             }:undefined}/></label>}
           {money&&<>
+            <label>{income?'Зачислить на счёт':'Списать со счёта'}<select value={payAccount} onChange={e=>setPayAccount(e.target.value)}>
+              <option value="">{income?'Не зачислять на счёт':'Не списывать со счёта'}</option>
+              {purses.map(item=><option key={item.id} value={item.id}>{item.id==='card'?'Карта':item.name}</option>)}
+            </select></label>
             <label>Категория<select name="category" value={moneyCategory} onChange={e=>{
               const category = e.target.value
               setMoneyCategory(category)
@@ -485,7 +493,7 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
       {money&&drinkExpenses(day).map((e,i)=><button className="row spread entry" key={i} type="button" onClick={()=>open('drinks')}>
         − {rub(e.cost)} · {e.text} <small>Из алкоголя</small></button>)}
       {Array.isArray(list)&&list.map((e,i)=><div className="row spread entry" key={i}>
-        <span>{money?(e.kind==='income'?'+ ':'− ')+rub(e.amount):`${e.time} · ${e.amount}`} {smoke?products[e.product??'cigarette']:money?`${e.category||''}${e.subcategory?' / '+e.subcategory:''}${e.text?' · '+e.text:''}`:e.text}
+        <span>{money?(e.kind==='income'?'+ ':'− ')+rub(e.amount):`${e.time} · ${e.amount}`} {smoke?products[e.product??'cigarette']:money?`${e.category||''}${e.subcategory?' / '+e.subcategory:''}${e.text?' · '+e.text:''}${e.account?` · ${payLabels[e.account]||e.account}`:''}`:e.text}
           {drinks && e.cost!=null && <small> · {rub(e.cost)}{e.addExpense?' (в расходах)':''}</small>}</span>
         <div className="row">
           {(money||drinks||smoke)&&<button type="button" aria-label="Изменить запись" onClick={()=>open(key,i,money?e.kind:null)}><Pencil size={17}/></button>}

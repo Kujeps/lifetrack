@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react'
 import {ArrowDownRight, ArrowUpRight, Plus, Search, Wallet, X} from 'lucide-react'
-import {accountGroups, accountTotal, financeBounds, financeRows, financeSeries, financeTotals, financeTree, formatCoin, investValue, ledger, sortFinance, walletAddresses, walletGroups, walletTotal} from '../shared.js'
+import {accountGroups, accountTotal, financeBounds, financeRows, financeSeries, financeTotals, financeTree, formatCoin, investValue, ledger, payLabels, sortFinance, walletAddresses, walletGroups, walletTotal} from '../shared.js'
 
 const rub = n => `${(n / 100).toLocaleString('ru')} ₽`
 const periods = [['week', 'Неделя'], ['month', 'Месяц'], ['year', 'Год'], ['all', 'Всё']]
@@ -86,7 +86,7 @@ function Movement({row, openOn}) {
   return <button className="financeRow" onClick={() => openOn(row.date, row.source === 'drink' ? 'drinks' : 'money', row.index, row.kind)}>
     <span>
       <b>{row.text || `${row.category} / ${row.subcategory}`}</b>
-      <small>{short(row.date)} · {row.category} / {row.subcategory}{row.source === 'drink' ? ' · из алкоголя' : ''}{row.inBudget ? '' : ' · не в бюджете'}</small>
+      <small>{short(row.date)} · {row.category} / {row.subcategory}{row.account ? ` · ${payLabels[row.account] || row.account}` : ''}{row.source === 'drink' ? ' · из алкоголя' : ''}{row.inBudget ? '' : ' · не в бюджете'}</small>
     </span>
     <strong className={row.kind === 'income' ? 'teal' : 'red'}>{row.kind === 'income' ? '+' : '−'}{rub(row.amount)}</strong>
   </button>

@@ -1,5 +1,5 @@
 import { action, nutrition, Problem } from './store.js'
-import { classifyMoney, financeCatalog, looksLikeSecret, mealKeys, parseCrypto } from './shared.js'
+import { classifyMoney, financeCatalog, looksLikeSecret, mealKeys, parseCrypto, paySource } from './shared.js'
 import { menuFor, monday, shift, range, summary, weekComparison } from './shared.js'
 
 function mealFrom(text) {
@@ -20,6 +20,10 @@ function mealEntry(kind, text) {
 const foldHabit = text => String(text || '').toLowerCase().replaceAll('ё', 'е')
 function usedTobacco(text) {
   return /(выкурил|покурил|скурил|закурил|курнул|выкурила|покурила)/.test(foldHabit(text))
+}
+function withPay(entries, transcript) {
+  const account = paySource(transcript)
+  return entries.map(entry => ['income','expense'].includes(entry.kind) && account ? {...entry, account} : entry)
 }
 function habitBuy(text) {
   const hay = foldHabit(text)
@@ -144,7 +148,7 @@ drinks в сводке — число случаев. Содержимое дн�
     const raw = await chat([
       {role:'system',content:`Извлеки факты дневника за сегодня. Верни JSON {"entries":[{kind,amount,text,time,...}]} до 10 записей.
 Если это вопрос, обсуждение, приветствие, просьба о совете, план или нет фактов для записи, верни {"entries":[]}.
-kind: income или expense (amount в рублях, text краткое описание покупки или источника,
+kind: income или expense (amount в рублях, text краткое описание покупки или источника, если сказано наличкой или картой — сохрани это в text,
 category и subcategory строго из справочника: расходы ${JSON.stringify(financeCatalog.expense)}, доходы ${JSON.stringify(financeCatalog.income)}),
 crypto_income (amount число монет, asset USDT/BTC/ETH/BNB/TRX, wallet bybit или имя кошелька),
 crypto_transfer (asset, amount, from, to), crypto_trade (spend USDT или amount монет, asset BTC/ETH/BNB/TRX, wallet),
@@ -173,7 +177,7 @@ warmup — сделанная зарядка, workout — выполненная
     const buy = habitBuy(transcript)
     if (typeof json?.question === 'string') {
       if (meal) return [action.parse(mealEntry(meal, transcript))]
-      if (buy) return [action.parse({...classifyMoney(buy), amount: Math.round(buy.amount * 100)})]
+      if (buy) return withPay([action.parse({...classifyMoney(buy), amount: Math.round(buy.amount * 100)})], transcript)
       throw new Problem(json.question.slice(0,400))
     }
     let entries = json?.entries ?? [json]
@@ -214,8 +218,8 @@ warmup — сделанная зарядка, workout — выполненная
       }
       return item.data
     }).filter(Boolean)
-    if (!parsed.length && buy) return [action.parse({...classifyMoney(buy), amount: Math.round(buy.amount * 100)})]
-    return parsed
+    if (!parsed.length && buy) return withPay([action.parse({...classifyMoney(buy), amount: Math.round(buy.amount * 100)})], transcript)
+    return withPay(parsed, transcript)
   }
   return {ask,voice,hear,parseEntries,estimate}
 }
