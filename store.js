@@ -366,9 +366,13 @@ export function openStore(path, userId) {
     return {userId: uid, get, save, snapshot, records, history, draft, getDraft, resolve, applyEntries, refreshMarket, csv, meta, setMeta,
       zone, today, clock, setTimezone, takeAi, needsTimezone: () => !zone(),
       log: (date,q,a) => db.prepare('INSERT INTO chat(user_id, date, question, answer) VALUES(?,?,?,?)').run(uid, date, q, a),
-      forUser, close: () => db.close()}
+      forUser, listUsers: () => db.prepare('SELECT id FROM users ORDER BY created, id').all().map(row => row.id),
+      close: () => db.close()}
   }
   const close = () => db.close()
-  if (userId == null || userId === '') return {forUser, close}
-  return forUser(userId)
+  const listUsers = () => db.prepare('SELECT id FROM users ORDER BY created, id').all().map(row => row.id)
+  if (userId == null || userId === '') return {forUser, listUsers, close}
+  const user = forUser(userId)
+  user.listUsers = listUsers
+  return user
 }

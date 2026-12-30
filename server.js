@@ -29,7 +29,11 @@ function startRuntime(userId) {
   app = {store,coach,config,demo}
   const server = createServer(handler(app))
   server.listen(port,'127.0.0.1',()=>console.log(demo ? 'Демо: '+address : 'Mini App: '+address))
-  const syncCrypto = () => store.refreshMarket().catch(()=>console.warn('Не удалось сверить криптосчета'))
+  const syncCrypto = () => {
+    const ids = store.listUsers ? store.listUsers() : [store.userId]
+    return Promise.all(ids.map(id => (store.forUser ? store.forUser(id) : store).refreshMarket().catch(()=>{})))
+      .catch(()=>console.warn('Не удалось сверить криптосчета'))
+  }
   syncCrypto()
   setInterval(syncCrypto, 10 * 60 * 1000)
   if (!demo) {

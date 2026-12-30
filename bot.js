@@ -169,29 +169,43 @@ export function createBot(store, coach, config) {
     return respond(date,q)
   }
   let notifying = false
+  const people = () => store.listUsers ? store.listUsers() : [String(owner)]
+  async function remindUser(userStore, now) {
+    const chatId = /^\d+$/.test(userStore.userId) ? Number(userStore.userId) : userStore.userId
+    const {send, respond} = session(userStore, chatId)
+    const {enabled,time,weekly} = userStore.get('settings').value
+    const zone = userStore.zone?.()
+    const date = localDate(now, zone)
+    if (enabled && localTime(now, zone)===time && userStore.meta('reminded') !== date) {
+      const items = missing(userStore.get('day',date).value)
+      if(items.length) await send(`Заполни день 🌅 Осталось: ${items.join(', ')}.`,keyboard)
+      userStore.setMeta('reminded',date)
+    }
+    if (userStore.get('accounts').value.wallets.some(wallet => wallet.address || wallet.addresses?.length))
+      await userStore.refreshMarket().catch(()=>{})
+    if (weekly && localWeekday(now, zone)===0 && localTime(now, zone)>='22:00' && userStore.meta('weekly')!==date) {
+      const hasData = Object.keys(userStore.records('day',monday(date),date)).length>0
+      if (!hasData || !config.OPENROUTER_API_KEY) return
+      userStore.setMeta('weekly',date)
+      try { await respond(date,prompts.week) }
+      catch { await send('Не удалось получить итоги недели. Повтори командой /review.',keyboard) }
+    }
+  }
   async function remind(now = new Date()) {
     if(notifying) return
-    const {send, respond} = session(store, owner)
-    const {enabled,time,weekly} = store.get('settings').value
-    const zone = store.zone?.()
-    const date = localDate(now, zone)
     notifying=true
     try {
-      if (enabled && localTime(now, zone)===time && store.meta('reminded') !== date) {
-        const items = missing(store.get('day',date).value)
-        if(items.length) await send(`Заполни день 🌅 Осталось: ${items.join(', ')}.`,keyboard)
-        store.setMeta('reminded',date)
-      }
-      if (store.get('accounts').value.wallets.some(wallet => wallet.address || wallet.addresses?.length))
-        await store.refreshMarket().catch(()=>{})
-      if (weekly && localWeekday(now, zone)===0 && localTime(now, zone)>='22:00' && store.meta('weekly')!==date) {
-        const hasData = Object.keys(store.records('day',monday(date),date)).length>0
-        if (!hasData || !config.OPENROUTER_API_KEY) return
-        store.setMeta('weekly',date)
-        try { await respond(date,prompts.week) }
-        catch { await send('Не удалось получить итоги недели. Повтори командой /review.',keyboard) }
+      for (const id of people()) {
+        const userStore = store.forUser ? store.forUser(id) : store
+        await remindUser(userStore, now)
       }
     } finally { notifying=false }
+  }
+  async function syncCrypto() {
+    for (const id of people()) {
+      const userStore = store.forUser ? store.forUser(id) : store
+      await userStore.refreshMarket().catch(()=>{})
+    }
   }
   const refreshMenu = () => call('setChatMenuButton',{menu_button:{type:'web_app',...open}})
   async function start() {
@@ -218,5 +232,5 @@ export function createBot(store, coach, config) {
       }
     }
   }
-  return {start,exportFile,handle,remind,refreshMenu}
+  return {start,exportFile,handle,remind,syncCrypto,refreshMenu}
 }

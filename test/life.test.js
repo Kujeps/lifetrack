@@ -378,5 +378,7 @@ test('Бот: команды, голосовое → распознавание 
   const now = new Date(`${date}T21:30:00`)
   await bot.remind(now)
   await bot.remind(now)
-  assert.equal(telegram.filter(([,p])=>p.text?.includes('Заполни день')).length,1)
+  const reminders = telegram.filter(([,p])=>p.text?.includes('Заполни день'))
+  assert.equal(reminders.length,2)
+  assert.deepEqual(reminders.map(([,p])=>p.chat_id).sort(),[123,456])
 })

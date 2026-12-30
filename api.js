@@ -90,8 +90,8 @@ export function handler(app) {
         ? userStore.today()
         : parseDate(userStore, input.date)
       switch(path) {
-        case '/api/iphone/pair': return res.end(JSON.stringify(createQuickInput({config,store:userStore,coach:userCoach}).pair()))
-        case '/api/iphone/revoke': createQuickInput({config,store:userStore,coach:userCoach}).revoke(); return res.end('{}')
+        case '/api/iphone/pair': return res.end(JSON.stringify(iphone.pair(userStore)))
+        case '/api/iphone/revoke': iphone.revoke(userStore); return res.end('{}')
         case '/api/state': await userStore.refreshMarket().catch(()=>{}); break
         case '/api/save': {
           const saved = edit.parse({...input, date})
