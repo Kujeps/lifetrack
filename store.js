@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { applyCrypto, applyPayDelta, blankDay, classifyMoney, defaultAccounts, defaultAiLimit, defaultSettings, expenses, finishWork, habitCounts, localDate, localTime, looksLikeSecret, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, normalizeAccounts, ownerAccounts, payDelta, shift, sleepMinutes, startWork, total, validZone, walletAddresses, workHours } from './shared.js'
+import { applyCrypto, applyPayDelta, bedtimeTargetDate, blankDay, classifyMoney, defaultAccounts, defaultAiLimit, defaultSettings, expenses, finishSleep, finishWork, habitCounts, localDate, localTime, looksLikeSecret, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, normalizeAccounts, ownerAccounts, payDelta, shift, sleepMinutes, startSleep, startWork, total, validZone, walletAddresses, workHours } from './shared.js'
 import { syncAccounts } from './crypto.js'
 
 export class Problem extends Error {
@@ -370,7 +370,14 @@ export function openStore(path, userId) {
             case 'water': value.water = (value.water??0)+a.amount; break
             case 'weight': case 'mood': case 'energy': case 'stress': case 'sleepQuality':
               value[a.kind] = a.amount; break
-            case 'bedtime': case 'wake': value[a.kind] = a.time; break
+            case 'bedtime': {
+              const stamp = a.time || clock()
+              const target = bedtimeTargetDate(date, stamp, today(), clock())
+              const current = target === date ? {value, version} : get('day', target)
+              save({type:'day', date: target, value: startSleep(current.value, stamp), version: current.version})
+              continue
+            }
+            case 'wake': Object.assign(value, finishSleep(value, a.time || clock())); break
             case 'breakfast': case 'lunch': case 'dinner':
               value.mealDetails = mealsFor(value)
               value.mealDetails[a.kind] = [value.mealDetails[a.kind],a.text].filter(Boolean).join(', ')

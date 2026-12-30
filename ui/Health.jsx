@@ -1,6 +1,6 @@
 import React,{useState} from 'react'
 import {Droplets,Scale,HeartPulse,ChevronRight,Moon,Sparkles} from 'lucide-react'
-import {duration,feelings,habitCosts,habitCounts,menuFor,products,sleepMinutes,weekComparison} from '../shared.js'
+import {duration,feelings,habitCosts,habitCounts,menuFor,openSleep,products,sleepMinutes,weekComparison} from '../shared.js'
 
 export const healthTitles = {sleep:'Сон',weight:'Вес',water:'Вода',feelings:'Самочувствие',closed:'Завершить день'}
 const signed = n=>`${n>0?'+':''}${n}`
@@ -50,15 +50,26 @@ export function HealthForm({field,day}) {
     <input name="amount" type="number" inputMode={water?'numeric':'decimal'} defaultValue={day[field]??''} step={water?1:0.01}
       min={water?0:0.01} max={water?50000:1000} placeholder={water?'Например, 750':'Например, 73,5'}/></label>
 }
-export function SleepCard({day,change,heading,open}) {
+export function SleepCard({day,nextDay,viewingToday,change,heading,open,busy,onSleep}) {
+  const waitingWake = openSleep(day)
+  const sleepingTonight = viewingToday && openSleep(nextDay)
   return <div className="card metric">
     {heading(Moon,'purple','Сон','sleep')}
     <button className="row spread sleep" aria-pressed={!!day.sleep} onClick={()=>change({sleep:!day.sleep})}>
       <span>22:00–06:00</span><span className={'switch '+(day.sleep?'on':'')}/></button>
     <button className="subAction" onClick={()=>open('sleep')}>
-      {sleepMinutes(day)?duration(sleepMinutes(day)):day.wake?`Подъём ${day.wake}`:day.bedtime?`Сон с ${day.bedtime}`:'Время и качество'}
+      {sleepMinutes(day)?duration(sleepMinutes(day)):day.wake?`Подъём ${day.wake}`:'Время и качество'}
       {day.sleepQuality?` · ${day.sleepQuality}/5`:''}
     </button>
+    {waitingWake && <p className="workOpen">Сон с {day.bedtime}</p>}
+    {sleepingTonight && !waitingWake && <p className="workOpen">Лёг в {nextDay.bedtime}</p>}
+    <div className="workActions">
+      {waitingWake
+        ? <button className="primary" disabled={busy} onClick={()=>onSleep('wake')}>Проснулся</button>
+        : sleepingTonight
+          ? null
+          : <button className="primary" disabled={busy} onClick={()=>onSleep('bedtime')}>Ложусь спать</button>}
+    </div>
   </div>
 }
 export function HealthCards({state,open,heading,change,busy}) {

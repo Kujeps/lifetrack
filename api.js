@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { extname } from 'node:path'
 import { z } from 'zod'
 import { edit, Problem } from './store.js'
-import { financeQuestion, localDate } from './shared.js'
+import { financeQuestion, localDate, localTime } from './shared.js'
 import { createQuickInput } from './iphone/access.js'
 import { createCoach } from './ai.js'
 
@@ -119,6 +119,12 @@ export function handler(app) {
           break
         }
         case '/api/crypto': await userStore.refreshMarket({force:true}); break
+        case '/api/sleep': {
+          const kind = z.enum(['bedtime','wake']).parse(input.kind)
+          const stamp = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).parse(input.time || userStore.clock?.() || localTime())
+          userStore.applyEntries(date, [{kind, time: stamp}])
+          break
+        }
         case '/api/nutrition': {
           if (demo) throw new Problem('Оценка КБЖУ доступна в Telegram.')
           const {value,version} = userStore.get('day',date)

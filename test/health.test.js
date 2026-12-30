@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {createCoach} from '../ai.js'
 import {createBot} from '../bot.js'
 import {openStore} from '../store.js'
-import {blankDay,defaultSettings,expenses,habitCosts,habitCounts,missing,shift,sleepMinutes,summary,weekComparison} from '../shared.js'
+import {blankDay,bedtimeTargetDate,defaultSettings,expenses,habitCosts,habitCounts,missing,shift,sleepMinutes,summary,weekComparison} from '../shared.js'
 
 const date = '2026-01-04'
 const config = {BOT_TOKEN:'test',TELEGRAM_USER_ID:'123',OPENROUTER_API_KEY:'test'}
@@ -36,6 +36,10 @@ test('Сон через полночь, вес и оценки. Пропуски
   assert.equal(sleepMinutes(d),450)
   assert.equal(sleepMinutes({bedtime:'00:15',wake:'06:00'}),345)
   assert.equal(sleepMinutes({wake:'06:00'}),null)
+  assert.equal(bedtimeTargetDate('2026-01-04','23:40','2026-01-04','23:40'),'2026-01-05')
+  assert.equal(bedtimeTargetDate('2026-01-05','00:30','2026-01-05','00:30'),'2026-01-05')
+  assert.equal(bedtimeTargetDate('2026-01-05','23:40','2026-01-05','08:00'),'2026-01-05')
+  assert.equal(bedtimeTargetDate('2026-01-03','23:40','2026-01-04','23:40'),'2026-01-03')
   assert.throws(()=>write({stress:6}))
   assert.throws(()=>write({weight:-1}))
   assert.throws(()=>write({water:-1}))
@@ -46,6 +50,19 @@ test('Сон через полночь, вес и оценки. Пропуски
   assert.deepEqual(habitCounts(closed),[0,0,0])
   assert.equal(summary({[date]:closed},[date]).training,0)
   assert.match(db.csv(),/"23:45";"07:15";"450";"3";"750";"73.6";"4";"5";"2"/)
+})
+test('Кнопки сна пишут вечерний отход на день подъёма', t=>{
+  const {db}=fixture(t)
+  t.mock.timers.enable({now: new Date('2026-01-04T19:40:00Z')})
+  db.setTimezone('Europe/Samara')
+  db.applyEntries('2026-01-04',[{kind:'bedtime',time:'23:40'}])
+  assert.equal(db.get('day','2026-01-04').value.bedtime, null)
+  assert.equal(db.get('day','2026-01-05').value.bedtime, '23:40')
+  t.mock.timers.reset()
+  t.mock.timers.enable({now: new Date('2026-01-05T03:15:00Z')})
+  db.applyEntries('2026-01-05',[{kind:'wake',time:'07:15'}])
+  assert.equal(db.get('day','2026-01-05').value.wake, '07:15')
+  assert.equal(sleepMinutes(db.get('day','2026-01-05').value), 455)
 })
 test('Стоимость напитка списывается только один раз и только по выбору', t=>{
   const {write,db}=fixture(t)

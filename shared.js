@@ -344,10 +344,24 @@ export function sleepMinutes({bedtime,wake}) {
   const mins = t=>Number(t.slice(0,2))*60+Number(t.slice(3))
   return (mins(wake)-mins(bedtime)+1440)%1440
 }
+const clockMinutes = value => Number(value.slice(0,2))*60+Number(value.slice(3))
+export function bedtimeTargetDate(date, bedtime, today, clock) {
+  if (date !== today) return date
+  if (clockMinutes(bedtime) >= 12 * 60 && clockMinutes(clock) >= 12 * 60) return shift(date, 1)
+  return date
+}
+export function openSleep(day) {
+  return !!(day?.bedtime && !day?.wake)
+}
+export function startSleep(day, time) {
+  return {...day, bedtime: time, wake: null}
+}
+export function finishSleep(day, time) {
+  return {...day, wake: time}
+}
 export function duration(minutes) {
   return minutes==null ? '—' : `${Math.floor(minutes/60)} ч ${minutes%60} мин`
 }
-const clockMinutes = value => Number(value.slice(0,2))*60+Number(value.slice(3))
 export function sessionMinutes(session, now) {
   if (!session?.start) return 0
   const end = session.end || now

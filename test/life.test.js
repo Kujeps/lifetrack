@@ -318,6 +318,13 @@ test('Покурил стик пишется даже если модель не
   assert.equal(fallback[0].amount,1)
   assert.equal(fallback[0].product,'neo')
 })
+test('Ложусь спать и проснулся распознаются без модели',async t=>{
+  const db = fixture(t)
+  const coach = createCoach(db,{OPENROUTER_API_KEY:'test', MODEL:'google/gemini-3.5-flash-lite'})
+  t.mock.method(globalThis,'fetch',async ()=>Response.json({choices:[{message:{content:'{"entries":[]}'}}]}))
+  assert.equal((await coach.parseEntries('ложусь спать','23:40'))[0].kind,'bedtime')
+  assert.equal((await coach.parseEntries('проснулся','07:15'))[0].kind,'wake')
+})
 test('Начал и закончил работу распознаются без модели',async t=>{
   const db = fixture(t)
   const coach = createCoach(db,{OPENROUTER_API_KEY:'test', MODEL:'google/gemini-3.5-flash-lite'})

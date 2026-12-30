@@ -93,7 +93,7 @@ function Goals({state,open,save,preview=false,navigate}) {
     <GoalCard {...{state,open,save,navigate}} period="year"/>
   </div>
 }
-function Diary({state,save,open,busy,estimate,navigate}) {
+function Diary({state,save,open,busy,estimate,navigate,runSleep}) {
   const day = state.day.value
   const change = fields => save('day',{...day,...fields})
   const clock = () => new Date().toLocaleTimeString('en-GB',{timeZone:state.zone,hour:'2-digit',minute:'2-digit'})
@@ -118,7 +118,7 @@ function Diary({state,save,open,busy,estimate,navigate}) {
       <span className="row status"><CloudCheck size={17}/>{busy?'Обновление…':state.day.version?'Сохранено':'Автосохранение'}</span>
     </div>
     <div className="grid">
-      <SleepCard {...{day,change,heading,open}}/>
+      <SleepCard day={day} nextDay={state.days[shift(state.today,1)]} viewingToday={state.date===state.today} change={change} heading={heading} open={open} busy={busy} onSleep={kind=>runSleep(kind)}/>
       <div className="card metric">
         {heading(Utensils,'orange','Питание','foodNote')}
         <div className="row spread"><button onClick={()=>open('foodNote')}><strong>{day.meals} <small>/ 3</small></strong></button>
@@ -680,7 +680,7 @@ function App() {
       </aside>
       <article>
         {!modal&&warning}
-        {tab===0?<Diary {...common}/>:tab===1?<Goals {...common}/>:tab===2?<Finance {...common}/>:tab===3?<Stats {...common}/>:<Coach {...common}/>}
+        {tab===0?<Diary {...common} runSleep={kind=>run('sleep',{kind,time:new Date().toLocaleTimeString('en-GB',{timeZone:state.zone,hour:'2-digit',minute:'2-digit'})})}/>:tab===1?<Goals {...common}/>:tab===2?<Finance {...common}/>:tab===3?<Stats {...common}/>:<Coach {...common}/>}
       </article>
     </main>
     {modal&&<Editor key={`${modal.key}-${modal.index}-${modal.kind||''}`} {...common} modal={modal} close={()=>{setModal(null);setError('')}} exportFile={()=>run('export')} warning={warning}/>}
