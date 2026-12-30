@@ -15,7 +15,7 @@ const tg = window.Telegram?.WebApp
 tg?.ready()
 tg?.expand()
 const tabs = [['Дневник',BookOpen],['Цели',Target],['Финансы',Wallet],['Статистика',ChartNoAxesColumn],['AI-коуч',Sparkles]]
-const types = {money:'Финансы',accounts:'Счета',smoking:'Курение',drinks:'Алкоголь',goals:'Цель недели',foodNote:'Питание',activities:'Тренировки',
+const types = {money:'Финансы',accounts:'Счета',smoking:'Курение',drinks:'Алкоголь',goals:'Цель недели',monthGoals:'Цель месяца',yearGoals:'Цель года',foodNote:'Питание',activities:'Тренировки',
   notes:'Заметки',hours:'Работа',calendar:'Выбрать дату',settings:'Настройки',...healthTitles}
 const short = date => atNoon(date).toLocaleDateString('ru',{day:'numeric',month:'short'}).replace('.','')
 const rub = n => `${(n/100).toLocaleString('ru')} ₽`
@@ -59,22 +59,39 @@ function Week({state,go,open,ask}) {
     {date!==today && <button className="link backToday" onClick={()=>go(today)}>Вернуться к сегодняшнему дню</button>}
   </section>
 }
-function Goals({state,open,save,preview=false,navigate}) {
-  const list = state.goals.value
+const goalMeta = {
+  week: {type:'goals', title:'Цели недели', limit:5, add:'Цель недели'},
+  month: {type:'monthGoals', title:'Цели месяца', limit:7, add:'Цель месяца'},
+  year: {type:'yearGoals', title:'Цели года', limit:10, add:'Цель года'}
+}
+function GoalCard({state,open,save,preview=false,navigate,period='week'}) {
+  const meta = goalMeta[period]
+  const list = state[meta.type]?.value || []
   const done = list.filter(g=>g.done).length
   const start = monday(state.date)
+  const hint = period==='week' ? `${short(start)} — ${short(shift(start,6))} · до ${meta.limit} целей`
+    : period==='month' ? `${atNoon(state.date).toLocaleDateString('ru',{month:'long',year:'numeric'})} · до ${meta.limit} целей`
+    : `${state.date.slice(0,4)} год · до ${meta.limit} целей`
   return <section className={'card goals '+(preview?'preview':'')}>
-    <div className="row spread"><button className="row" onClick={()=>navigate(1)}><Icon icon={Target} color="purple"/><h3>Цели недели</h3></button>
+    <div className="row spread"><button className="row" onClick={()=>navigate(1)}><Icon icon={Target} color="purple"/><h3>{meta.title}</h3></button>
       {preview ? <button aria-label="Все цели" onClick={()=>navigate(1)}><ChevronRight/></button> : <b>{done} из {list.length}</b>}</div>
-    {!preview && <p>{short(start)} — {short(shift(start,6))} · до 5 целей</p>}
+    {!preview && <p>{hint}</p>}
     {!!list.length && <div className="track"><i style={{width:`${done*100/list.length}%`}}/></div>}
     {list.map((g,i)=><div className="row entry" key={i}>
       <button className={'row fill goal '+(g.done?'done':'')} aria-pressed={g.done}
-        onClick={()=>save('goals',list.map((v,j)=>i===j?{...g,done:!g.done}:v))}><span>{g.done&&<Check size={15}/>}</span>{g.text}</button>
-      {!preview && <button aria-label="Изменить цель" onClick={()=>open('goals',i)}><Pencil size={17}/></button>}
+        onClick={()=>save(meta.type,list.map((v,j)=>i===j?{...g,done:!g.done}:v))}><span>{g.done&&<Check size={15}/>}</span>{g.text}</button>
+      {!preview && <button aria-label="Изменить цель" onClick={()=>open('goals',i,period)}><Pencil size={17}/></button>}
     </div>)}
-    {list.length < 5 && <button className="add" onClick={()=>open('goals')}><Plus size={18}/>Добавить цель</button>}
+    {!preview && list.length < meta.limit && <button className="add" onClick={()=>open('goals',null,period)}><Plus size={18}/>Добавить цель</button>}
   </section>
+}
+function Goals({state,open,save,preview=false,navigate}) {
+  if (preview) return <GoalCard {...{state,open,save,preview,navigate}} period="week"/>
+  return <div className="stack">
+    <GoalCard {...{state,open,save,navigate}} period="week"/>
+    <GoalCard {...{state,open,save,navigate}} period="month"/>
+    <GoalCard {...{state,open,save,navigate}} period="year"/>
+  </div>
 }
 function Diary({state,save,open,busy,estimate,navigate}) {
   const day = state.day.value
@@ -161,7 +178,7 @@ function Stats({state,navigate}) {
   const start = month?date.slice(0,8)+'01':monday(date)
   const dates = range(start,month?Number(date.slice(-2)):((atNoon(date).getDay()+6)%7)+1)
   const s = summary(days,dates)
-  const goals = Object.entries(weeks).filter(([w])=>w>=monday(start)&&w<=monday(date)).flatMap(([,list])=>list)
+  const goals = month ? (state.monthGoals?.value || []) : Object.entries(weeks).filter(([w])=>w>=monday(start)&&w<=monday(date)).flatMap(([,list])=>list)
   return <div className="stack">
     <div className="row spread"><h2>Статистика</h2><div className="choice">
       <button aria-pressed={!month} onClick={()=>setMonth(false)}>Неделя</button><button aria-pressed={month} onClick={()=>setMonth(true)}>Месяц</button></div></div>
@@ -170,7 +187,7 @@ function Stats({state,navigate}) {
       <p>Дней с записями: {s.count} из {dates.length}. Проценты учитывают отметки и завершённые дни. Сон без оценки не учитывается.</p>
       {[['Сон по режиму',s.sleep],['3 приёма пищи',s.food],['Зарядка',s.warmup],['Основная тренировка',s.training]].map(([label,pct])=><div key={label}>
         <div className="row spread">{label}<b>{pct===null?'—':`${pct}%`}</b></div><div className="track"><i style={{width:`${pct||0}%`}}/></div></div>)}
-      <button className="row spread link" onClick={()=>navigate(1)}>{month?'Цели за период':'Цели недели'} <b>{goals.filter(g=>g.done).length} из {goals.length}</b></button>
+      <button className="row spread link" onClick={()=>navigate(1)}>{month?'Цели месяца':'Цели недели'} <b>{goals.filter(g=>g.done).length} из {goals.length}</b></button>
       <div className="row spread">Работа <b>{Number(s.hours.toFixed(2))} ч</b></div>
       <button className="row spread link" onClick={()=>navigate(2)}>Доход <b className="teal">{rub(s.income)}</b></button>
       <button className="row spread link" onClick={()=>navigate(2)}>Расход <b className="red">{rub(s.expense)}</b></button>
@@ -360,9 +377,10 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
       })
     }))
     if(key==='goals') {
-      const goals = state.goals.value.slice()
+      const type = kind==='month'?'monthGoals':kind==='year'?'yearGoals':'goals'
+      const goals = state[type].value.slice()
       goals[index??goals.length] = {text,done:goals[index]?.done||false}
-      return save('goals',goals)
+      return save(type,goals)
     }
     if(key==='hours') return save('day',{...day,hours:Number(amount),hoursLogged:true})
     let value = text
@@ -376,7 +394,7 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
   }
   return <dialog ref={dialog} onCancel={close} onClick={e=>{if(e.target===dialog.current)close()}}>
     <form className="stack" onSubmit={submit}>
-      <div className="row spread"><h2>{focusName || types[key]}</h2><button type="button" className="close" aria-label="Закрыть" onClick={close}><X size={21}/></button></div>
+      <div className="row spread"><h2>{focusName || (key==='goals' ? types[kind==='month'?'monthGoals':kind==='year'?'yearGoals':'goals'] : types[key])}</h2><button type="button" className="close" aria-label="Закрыть" onClick={close}><X size={21}/></button></div>
       {warning}
       {key in healthTitles ? <HealthForm field={key} day={day}/> :
         key==='calendar' ? <label>Дата<input type="date" name="date" defaultValue={state.date} min="1900-01-01" max={state.today} required/></label> :
@@ -412,8 +430,11 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
           <button type="button" className="row link" onClick={exportFile}><Download size={18}/>{state.demo?'Скачать CSV':'Отправить CSV в Telegram'}</button>
           <p>{state.demo?'Демо: данные временные, отправка сообщений выключена.':'Данные хранятся на компьютере. Для AI-ответов и распознавания голоса используется OpenRouter.'}</p>
         </> : key==='goals' ? <>
-          <label>Что хотите сделать?<input name="text" required pattern=".*\S.*" maxLength={200} defaultValue={state.goals.value[index]?.text}/></label>
-          {editing&&<button type="button" className="red" onClick={()=>save('goals',state.goals.value.filter((_,i)=>index!==i))}>Удалить цель</button>}
+          <label>Что хотите сделать?<input name="text" required pattern=".*\S.*" maxLength={200} defaultValue={state[kind==='month'?'monthGoals':kind==='year'?'yearGoals':'goals'].value[index]?.text}/></label>
+          {editing&&<button type="button" className="red" onClick={()=>{
+            const type = kind==='month'?'monthGoals':kind==='year'?'yearGoals':'goals'
+            save(type,state[type].value.filter((_,i)=>index!==i))
+          }}>Удалить цель</button>}
         </> : money||drinks||smoke||key==='hours' ? <>
           {money&&<div className="choice"><button type="button" aria-pressed={!income} onClick={()=>{
             setIncome(false)

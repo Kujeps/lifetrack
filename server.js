@@ -95,7 +95,12 @@ async function connect() {
     }
   }
   if (!config.BOT_TOKEN) console.log('Ожидаю BOT_TOKEN в .env')
-  setInterval(()=>{config.OPENROUTER_API_KEY = readConfig().OPENROUTER_API_KEY},10000)
+  setInterval(()=>{
+    const env = readConfig()
+    config.OPENROUTER_API_KEY = env.OPENROUTER_API_KEY
+    config.MODEL = env.MODEL
+    config.MODELS_FALLBACK = env.MODELS_FALLBACK
+  },10000)
   await activate()
 }
 if (!demo) {

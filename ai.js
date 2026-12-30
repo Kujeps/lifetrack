@@ -2,24 +2,53 @@ import { action, nutrition, Problem } from './store.js'
 import { classifyMoney, financeCatalog, looksLikeSecret, parseCrypto } from './shared.js'
 import { menuFor, monday, shift, range, summary, weekComparison } from './shared.js'
 
+const defaultFallbacks = ['google/gemini-3.5-flash', 'google/gemini-3.8-flash', 'google/gemini-2.5-flash-lite']
+function modelChain(config) {
+  const primary = config.MODEL || 'google/gemini-3.5-flash-lite'
+  const extra = String(config.MODELS_FALLBACK || defaultFallbacks.join(',')).split(',').map(item => item.trim()).filter(Boolean)
+  return [...new Set([primary, ...extra])]
+}
+function retryable(status) {
+  return !status || status === 408 || status === 429 || status >= 500
+}
+
 export function createCoach(store, config) {
-  async function chat(messages, json = false) {
-    if (!config.OPENROUTER_API_KEY) throw new Problem('Для AI нужен ключ OpenRouter в .env.',503)
+  async function chatOnce(model, models, messages, json, timeout) {
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST', signal: AbortSignal.timeout(60000),
+      method: 'POST', signal: AbortSignal.timeout(timeout),
       headers: {Authorization: `Bearer ${config.OPENROUTER_API_KEY}`, 'Content-Type':'application/json'},
-      body: JSON.stringify({model: config.MODEL || 'google/gemini-3.5-flash-lite', messages,
+      body: JSON.stringify({model, models, messages,
         max_tokens: 1500, ...(json && {temperature:0,response_format:{type:'json_object'}})})
     })
-    if (!response.ok) throw new Problem(`Ошибка OpenRouter (${response.status}). Проверьте модель, ключ и баланс.`,502)
+    if (!response.ok) {
+      const error = new Problem(`Ошибка OpenRouter (${response.status}). Проверьте модель, ключ и баланс.`,502)
+      error.status = response.status
+      throw error
+    }
     const text = (await response.json()).choices?.[0]?.message?.content?.trim()
     if (!text) throw new Problem('AI не вернул ответ. Попробуйте ещё раз.',502)
     return text
   }
+  async function chat(messages, json = false) {
+    if (!config.OPENROUTER_API_KEY) throw new Problem('Для AI нужен ключ OpenRouter в .env.',503)
+    const models = modelChain(config)
+    let lastError
+    for (let i = 0; i < models.length; i++) {
+      try { return await chatOnce(models[i], models.slice(i), messages, json, json ? 25000 : 35000) }
+      catch (error) {
+        lastError = error
+        if (error.status === 401 || error.status === 403) break
+        if (error.status && !retryable(error.status) && error.status < 500) break
+      }
+    }
+    if (lastError?.name === 'TimeoutError' || lastError?.name === 'AbortError')
+      throw new Problem('Нейросеть долго не отвечает. Попробуйте ещё раз.',504)
+    throw lastError instanceof Problem ? lastError : new Problem('Ошибка OpenRouter. Проверьте модель, ключ и баланс.',502)
+  }
   async function ask(date, question) {
     const start = shift(date,-13)
     const days = store.records('day',start,date)
-    const context = {date, goals:store.get('goals',date).value, weekStart:monday(date),
+    const context = {date, goals:store.get('goals',date).value, monthGoals:store.get('monthGoals',date).value, yearGoals:store.get('yearGoals',date).value, weekStart:monday(date),
       comparison:weekComparison(days,date,store.get('settings').value),
       latest:summary(days,range(shift(date,-6),7)), previous:summary(days,range(start,7)), days}
     const answer = await chat([

@@ -36,6 +36,8 @@ const day = z.object({
 const packSize = z.int().min(1).max(500)
 const schemas = {
   day, goals: z.array(z.object({text: label, done: z.boolean()})).max(5),
+  monthGoals: z.array(z.object({text: label, done: z.boolean()})).max(7),
+  yearGoals: z.array(z.object({text: label, done: z.boolean()})).max(10),
   settings: z.object({enabled: z.boolean(), time,weekly:z.boolean().default(true),waterGoal:z.int().min(100).max(20000).default(2000),
     neoPrice:price.positive().nullable().default(null),neoSize:packSize.default(20),
     cigarettePrice:price.positive().nullable().default(null),cigaretteSize:packSize.default(20)}),
@@ -81,9 +83,9 @@ const schemas = {
       && value.wallets.every(item => [item.address, ...(item.addresses || [])].every(address => !address || !looksLikeSecret(address)))
   })
 }
-const defaults = { day: blankDay, goals: () => [], settings: defaultSettings, accounts: defaultAccounts }
+const defaults = { day: blankDay, goals: () => [], monthGoals: () => [], yearGoals: () => [], settings: defaultSettings, accounts: defaultAccounts }
 export const edit = z.object({
-  date: dayKey, type: z.enum(['day','goals','settings','accounts']), version: z.int().nonnegative(), value: z.unknown()
+  date: dayKey, type: z.enum(['day','goals','monthGoals','yearGoals','settings','accounts']), version: z.int().nonnegative(), value: z.unknown()
 })
 const coinAmount = z.union([z.number().positive(), z.string().regex(/^\d+([.,]\d+)?$/)]).transform(value => String(value).replace(',', '.'))
 export const action = z.discriminatedUnion('kind', [
@@ -110,12 +112,13 @@ export function openStore(path) {
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);`)
   const meta = key => db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value
   const setMeta = (key, value) => db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(key,String(value))
-  const key = (type, date) => type === 'settings' || type === 'accounts' ? '' : type === 'goals' ? monday(date) : date
+  const goalTypes = new Set(['goals','monthGoals','yearGoals'])
+  const key = (type, date) => type === 'settings' || type === 'accounts' ? '' : type === 'goals' ? monday(date) : type === 'monthGoals' ? date.slice(0,7) : type === 'yearGoals' ? date.slice(0,4) : date
   function get(type, date) {
     const row = db.prepare('SELECT * FROM records WHERE type=? AND date=?').get(type, key(type,date))
     if (!row) return {value:defaults[type](),version:0}
     const value = JSON.parse(row.value)
-    const merged = type==='goals' ? value : type==='accounts' ? normalizeAccounts(value) : {...defaults[type](),...value}
+    const merged = goalTypes.has(type) ? value : type==='accounts' ? normalizeAccounts(value) : {...defaults[type](),...value}
     if (type==='day' && Array.isArray(merged.money)) merged.money = merged.money.map(classifyMoney)
     return {value:merged,version:row.version}
   }
@@ -144,7 +147,7 @@ export function openStore(path) {
     const end = shift(monday(date),6)
     return {
       today: localDate(), date, time: localTime(), zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      day: get('day',date), goals: get('goals',date), settings: get('settings'), accounts: get('accounts'),
+      day: get('day',date), goals: get('goals',date), monthGoals: get('monthGoals',date), yearGoals: get('yearGoals',date), settings: get('settings'), accounts: get('accounts'),
       cryptoSynced: Number(meta('cryptoSync') || 0) || null,
       days: records('day','0000-01-01','9999-12-31'), weeks: records('goals',monday(start),end), history: history(30)
     }
@@ -216,22 +219,26 @@ export function openStore(path) {
     } catch (e) { db.exec('ROLLBACK'); throw e }
   }
   function csv() {
-    const rows = [['Дата','Сон в окне','Приёмы пищи','Питание','Основная тренировка','Описание тренировки','Часы','Доход ₽','Расход ₽','Операции','Сигареты','Курение','Алкоголь','Заметки','Цели недели',...Object.values(mealLabels),'Зарядка','Описание зарядки']]
+    const rows = [['Дата','Сон в окне','Приёмы пищи','Питание','Основная тренировка','Описание тренировки','Часы','Доход ₽','Расход ₽','Операции','Сигареты','Курение','Алкоголь','Заметки','Цели недели','Цели месяца','Цели года',...Object.values(mealLabels),'Зарядка','Описание зарядки']]
     rows[0].push('Заснул','Проснулся','Сон, мин','Качество сна','Вода, мл','Вес, кг','Настроение','Энергия','Стресс','Перекусы',
       '≈ ккал','≈ Белки, г','≈ Жиры, г','≈ Углеводы, г','Стики NEO','День завершён')
     const days = records('day','',localDate())
     const weeks = records('goals','',localDate())
+    const months = records('monthGoals','',localDate())
+    const years = records('yearGoals','',localDate())
     const yes = b => b === null ? '' : b ? 'Да' : 'Нет'
     const list = entries => entries.map(e=>`${e.time} ${e.amount} ${e.text || (e.product==='neo'?'NEO':'сиг.')}${e.cost!=null?` · ${e.cost/100} ₽${e.addExpense?' (в расходах)':''}`:''}`).join('; ')
     for (const date of [...new Set([...Object.keys(days),...Object.keys(weeks)])].sort()) {
       const d = days[date]
       const goals = (weeks[monday(date)] || []).map(g => `${g.done ? '✓':'○'} ${g.text}`).join('; ')
+      const monthGoals = (months[date.slice(0,7)] || []).map(g => `${g.done ? '✓':'○'} ${g.text}`).join('; ')
+      const yearGoals = (years[date.slice(0,4)] || []).map(g => `${g.done ? '✓':'○'} ${g.text}`).join('; ')
       const counts = habitCounts(d)
       const cells = d ? [yes(d.sleep),d.meals||d.closed?d.meals:'',d.foodNote,yes(d.workout),d.workoutNote,d.hours,
         total(d.money,'income')/100,expenses(d)/100,
         d.money.map(e=>`${e.kind==='income'?'Доход':'Расход'} ${e.amount/100} ${e.category||''} ${e.subcategory||''} ${e.text}`).join('; '),
         counts[1],list(d.smoking),list(d.drinks),d.notes] : Array(13).fill('')
-      rows.push([date,...cells,goals,...mealKeys.map(k=>d?.mealDetails?.[k]===''?'Да':d?.mealDetails?.[k]??''),
+      rows.push([date,...cells,goals,monthGoals,yearGoals,...mealKeys.map(k=>d?.mealDetails?.[k]===''?'Да':d?.mealDetails?.[k]??''),
         yes(d?.warmup??null),d?.warmupNote??'',d?.bedtime,d?.wake,d&&sleepMinutes(d),d?.sleepQuality,d?.water,d?.weight,
         d?.mood,d?.energy,d?.stress,d?.snacks,d?.nutrition?.kcal,d?.nutrition?.protein,d?.nutrition?.fat,d?.nutrition?.carbs,counts[0],d?yes(!!d.closed):''])
     }

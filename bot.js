@@ -4,7 +4,7 @@ import { activities, feelings, financeCatalog, localDate, localTime, mealLabels,
 import { Problem } from './store.js'
 
 const commands = {
-  start:'Открыть трекер', ai:'Разбор дня или вопрос коучу', week:'Цели недели',
+  start:'Открыть трекер', ai:'Разбор дня или вопрос коучу', week:'Цели недели, месяца и года',
   review:'Разбор недели', plan:'План на день', work:'Идеи для дохода', habits:'Поддержка отказа', export:'Скачать CSV',
   iphone:'Установить команду для кнопки действия'
 }
@@ -116,8 +116,8 @@ export function createBot(store, coach, config) {
     switch(cmd) {
       case '/start': return send('Привет! Это «Жизнь» — твой дневник и AI-коуч.\n\nЗаполняй день в трекере, задавай вопросы здесь или отправь голосовое: «Потратил 450 на продукты». Покажу запись для подтверждения.\n\nДля анализа записи и голосовые передаются в OpenRouter.',keyboard)
       case '/week': {
-        const goals = store.get('goals',date).value
-        return send('Цели недели\n'+(goals.map(g=>`${g.done?'✓':'○'} ${g.text}`).join('\n') || 'Добавьте первую цель в трекере.'),keyboard)
+        const block = (title, list) => `${title}\n`+(list.map(g=>`${g.done?'✓':'○'} ${g.text}`).join('\n') || 'Пока нет целей.')
+        return send([block('Цели недели', store.get('goals',date).value), block('Цели месяца', store.get('monthGoals',date).value), block('Цели года', store.get('yearGoals',date).value)].join('\n\n'),keyboard)
       }
       case '/export': return exportFile()
       case '/iphone': return sendShortcut()

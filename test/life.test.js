@@ -38,6 +38,12 @@ test('Границы дат, ограничение целей и версия �
   assert.deepEqual(db.get('goals',shift(monday(date),-1)).value,[])
   assert.throws(()=>db.save({type:'goals',date,value:[],version:0}),/изменились/)
   assert.throws(()=>db.save({type:'goals',date,value:Array(6).fill(goal),version:1}))
+  db.save({type:'monthGoals',date,value:[{text:'Спортзал',done:false}],version:0})
+  db.save({type:'yearGoals',date,value:[{text:'Подушка безопасности',done:false}],version:0})
+  assert.equal(db.get('monthGoals',date).value[0].text,'Спортзал')
+  assert.equal(db.get('yearGoals',date).value[0].text,'Подушка безопасности')
+  assert.equal(db.snapshot(date).monthGoals.value[0].text,'Спортзал')
+  assert.equal(db.get('monthGoals',shift(date,-40)).value.length,0)
 })
 test('Финансы: журнал, категории, период и сортировка движений',()=>{
   const days = {
@@ -198,6 +204,21 @@ test('Голосовые записи: отмена, однократное по
   assert.match(db.csv(),/3000.*450.*продукты.*10:10 5.*21:00 2 пиво.*'=Строка ""один""/)
 })
 
+test('OpenRouter: если основная модель молчит, отвечает резервная',async t=>{
+  const db = fixture(t)
+  const coach = createCoach(db,{OPENROUTER_API_KEY:'test', MODEL:'google/gemini-3.5-flash-lite'})
+  const seen = []
+  t.mock.method(globalThis,'fetch',async (_url,options)=>{
+    const body = JSON.parse(options.body)
+    seen.push(body.model)
+    if(body.model==='google/gemini-3.5-flash-lite') return new Response('no',{status:503})
+    return Response.json({choices:[{message:{content:'{"entries":[{"kind":"expense","amount":3000,"text":"заправка"}]}'}}]})
+  })
+  const entries = await coach.parseEntries('заправился на 3000 рублей','12:00')
+  assert.equal(entries[0].amount,300000)
+  assert.equal(entries[0].subcategory,'Топливо')
+  assert.deepEqual(seen,['google/gemini-3.5-flash-lite','google/gemini-3.5-flash'])
+})
 test('Бот: команды, голосовое → распознавание → подтверждение, AI-контекст и напоминание',async t=>{
   const db = fixture(t)
   const bot = createBot(db,createCoach(db,config),config)
@@ -223,6 +244,8 @@ test('Бот: команды, голосовое → распознавание 
   assert.equal(telegram.at(-1)[1].reply_markup.inline_keyboard[0][0].web_app.url,config.WEBAPP_URL)
   await send({text:'/week'})
   assert.match(telegram.at(-1)[1].text,/Цели недели/)
+  assert.match(telegram.at(-1)[1].text,/Цели месяца/)
+  assert.match(telegram.at(-1)[1].text,/Цели года/)
   await send({voice:{duration:4,file_id:'file'},date:Math.floor(Date.now()/1000)})
   const proposal = telegram.at(-1)[1]
   assert.match(proposal.text,/Расход: 450 ₽ продукты Еда \/ Продукты/)
