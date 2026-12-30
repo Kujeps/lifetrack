@@ -68,6 +68,8 @@ const schemas = {
       USD: z.number().nonnegative().default(0), USDT: z.number().nonnegative().default(0),
       BTC: z.number().nonnegative().default(0), ETH: z.number().nonnegative().default(0),
       BNB: z.number().nonnegative().default(0), TRX: z.number().nonnegative().default(0),
+      BYBIT_BTC: z.number().nonnegative().default(0), BYBIT_ETH: z.number().nonnegative().default(0),
+      BYBIT_BNB: z.number().nonnegative().default(0), BYBIT_TRX: z.number().nonnegative().default(0),
       updated: z.string().nullable().default(null)
     }).default({USD:0,USDT:0,BTC:0,ETH:0,BNB:0,TRX:0,updated:null})
   }).refine(value => {

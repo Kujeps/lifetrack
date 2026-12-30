@@ -15,7 +15,7 @@ const kinds = {income:'Доход',expense:'Расход',drink:'Алкогол�
 export function describe(a) {
   if (a.kind==='crypto_income') return `Криптопоступление: ${a.amount} ${a.asset} → ${a.wallet}`
   if (a.kind==='crypto_transfer') return `Криптоперевод: ${a.all ? 'все ' : ''}${a.amount || ''} ${a.asset} ${a.from} → ${a.to}`.replace(/\s+/g,' ')
-  if (a.kind==='crypto_trade') return `Покупка ${a.asset}: ${a.spend ? `${a.spend} ${a.spendAsset}` : `${a.amount} ${a.asset}`} на ${a.wallet}`
+  if (a.kind==='crypto_trade') return `Покупка ${a.asset}: ${[a.spend && `${a.spend} ${a.spendAsset}`, a.amount && `${a.amount} ${a.asset}`].filter(Boolean).join(' → ')} на ${a.wallet}`
   if (a.kind==='crypto_address') return `Адрес кошелька: ${a.wallet} · ${a.address}`
   if (a.kind==='crypto_sync') return 'Сверка криптосчетов по адресам и курсу'
   const money = ['expense','income'].includes(a.kind)
@@ -92,6 +92,11 @@ export function createBot(store, coach, config) {
       if (accepted && draft?.kind?.startsWith('crypto_')) {
         try { await store.refreshMarket({addresses: draft.kind==='crypto_sync' || draft.kind==='crypto_address', force:true}) }
         catch (error) { note = `\n${error.message || 'Не удалось сверить баланс.'}` }
+      }
+      if (accepted && draft?.kind === 'crypto_trade') {
+        const wallet = store.get('accounts').value.wallets.find(item => item.id === draft.wallet || item.name.toLowerCase() === String(draft.wallet).toLowerCase())
+        const coin = wallet?.coins.find(item => item.asset === draft.asset)
+        if (coin) note += `\nНа ${wallet.name}: ${coin.amount} ${draft.asset}. Если конвертация дала другое количество, напишите: купил ${draft.asset} на ${draft.spend || 'сумму'} получил точное число.`
       }
       return call('editMessageText',{chat_id:owner,message_id:msg.message_id,
         text:`${msg.text.split('\nЗаписать?')[0]}\n\n${accepted?'✓ Записано':'Отменено'}${category?' · '+category:''}${note}`})

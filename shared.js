@@ -26,7 +26,7 @@ export const defaultAccounts = () => ({
     {id:'bybit', name:'Bybit', coins:[{asset:'USDT', amount:'0'}, {asset:'BTC', amount:'0'}], address:'', addresses:[]},
     {id:'trust', name:'Trust Wallet', coins:[{asset:'USDT', amount:'0'}, {asset:'BTC', amount:'0'}], address:'', addresses:[]}
   ],
-  rates: {USD:0, USDT:0, BTC:0, ETH:0, BNB:0, TRX:0, updated:null},
+  rates: {USD:0, USDT:0, BTC:0, ETH:0, BNB:0, TRX:0, BYBIT_BTC:0, BYBIT_ETH:0, BYBIT_BNB:0, BYBIT_TRX:0, updated:null},
   lots: []
 })
 export const investAssets = ['BTC', 'ETH', 'BNB', 'TRX']
@@ -232,8 +232,10 @@ export function applyCrypto(accounts, op) {
     const wallet = touch(op.wallet)
     const spendAsset = op.spendAsset || 'USDT'
     if (!coinRate(op.asset, data.rates) || !coinRate(spendAsset, data.rates)) throw new Error('Нет курса для покупки. Подождите обновления курса.')
-    const bought = op.amount || formatCoin(Number(op.spend) * coinRate(spendAsset, data.rates) / coinRate(op.asset, data.rates))
-    const spend = op.spend || formatCoin(Number(bought) * coinRate(op.asset, data.rates) / coinRate(spendAsset, data.rates))
+    const bybitPx = wallet.id === 'bybit' ? Number(data.rates[`BYBIT_${op.asset}`] || 0) : 0
+    const unitPx = bybitPx || coinRate(op.asset, data.rates) / coinRate(spendAsset, data.rates)
+    const bought = op.amount || formatCoin(Number(op.spend) / unitPx)
+    const spend = op.spend || formatCoin(Number(bought) * unitPx)
     setCoin(wallet, spendAsset, subCoins(coinOf(wallet, spendAsset).amount, spend, spendAsset))
     setCoin(wallet, op.asset, addCoins(coinOf(wallet, op.asset).amount, bought, op.asset))
     addLot(data, wallet.id, op.asset, bought, coinsToRub(spend, spendAsset, data.rates))
@@ -307,10 +309,12 @@ export function parseCrypto(text) {
   const buyAsset = /эфир|ethereum|\beth\b/.test(hay) ? 'ETH' : /биткоин|bitcoin|\bbtc\b/.test(hay) ? 'BTC' : /\bbnb\b|бнб/.test(hay) ? 'BNB' : /\btrx\b|трон/.test(hay) ? 'TRX' : null
   const coinBuy = buyAsset && hay.match(new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*(?:${buyAsset === 'BTC' ? 'btc|биткоин\\w*' : buyAsset === 'ETH' ? 'eth|эфир\\w*' : buyAsset === 'BNB' ? 'bnb|бнб' : 'trx|трон\\w*'})`))
   const entries = []
-  if (/(купил|покуп|инвест)/.test(hay) && buyAsset && (amount || coinBuy)) {
+  if (/(купил|покуп|инвест|конверт)/.test(hay) && buyAsset && (amount || coinBuy)) {
     const trade = {kind:'crypto_trade', wallet: onBybit || !onTrust ? 'bybit' : 'trust', spendAsset:'USDT', asset: buyAsset, text: raw}
+    const got = hay.match(/(?:получ[а-я]*|пришл[а-я]*|зачисл[а-я]*|вышл[а-я]*)\s+(\d+(?:[.,]\d+)?)/)
     if (amount) trade.spend = amount[1].replace(',', '.')
-    if (coinBuy) trade.amount = coinBuy[1].replace(',', '.')
+    if (got) trade.amount = got[1].replace(',', '.')
+    else if (coinBuy) trade.amount = coinBuy[1].replace(',', '.')
     entries.push(trade)
     if (/(перевел|перевёл|отправ)/.test(hay)) entries.push({kind:'crypto_transfer', asset: buyAsset, from: onBybit || !onTrust ? 'bybit' : 'trust', to: walletHint || (onTrust ? 'trust' : 'копилка'), all:true, text: raw})
     return entries

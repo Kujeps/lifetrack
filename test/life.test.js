@@ -81,6 +81,7 @@ test('Крипта: фразы бота, перевод, покупка и то�
   assert.deepEqual(parseCrypto('купил биткоина на 100$ на байбите и перевел их на траствалет кошелек копилка').map(row=>row.kind),['crypto_trade','crypto_transfer'])
   assert.equal(parseCrypto('купил эфира на 50$ на байбите')[0].asset,'ETH')
   assert.equal(parseCrypto('купил 0.01 биткоина на байбите')[0].amount,'0.01')
+  assert.equal(parseCrypto('конвертировал 100 usdt в биткоин на байбите получил 0.00205')[0].amount,'0.00205')
   assert.equal(fromUnits(1234567n,'USDT'),'1.234567')
   let accounts = defaultAccounts()
   accounts.rates = {USD:80, USDT:80, BTC:4000000, ETH:0, BNB:0, TRX:0, updated:'2026-12-30'}
@@ -99,6 +100,7 @@ test('Крипта: фразы бота, перевод, покупка и то�
   assert.deepEqual(walletAddresses(accounts.wallets.find(wallet=>wallet.name==='Копилка' || wallet.name==='копилка')), ['0xd48ce6ca69c1cc3430b0c863d94a6b5ef6ca1285','bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh'])
   accounts.rates = {USD:80, USDT:80, BTC:4000000, ETH:200000, BNB:0, TRX:0, updated:'2026-12-30'}
   accounts = applyCrypto(accounts, {kind:'crypto_income', asset:'USDT', amount:'200', wallet:'bybit'}).accounts
+  accounts.rates.BYBIT_BTC = 50000
   accounts = applyCrypto(accounts, {kind:'crypto_trade', asset:'BTC', spend:'100', wallet:'bybit'}).accounts
   const bought = accounts.wallets.find(wallet=>wallet.id==='bybit').coins.find(coin=>coin.asset==='BTC').amount
   assert.equal(bought,'0.002')
@@ -108,6 +110,9 @@ test('Крипта: фразы бота, перевод, покупка и то�
   accounts = applyCrypto(accounts, {kind:'crypto_transfer', asset:'BTC', amount:'0.002', from:'bybit', to:'копилка'}).accounts
   assert.equal(investValue(accounts,'bybit').cost,0)
   assert.equal(investValue(accounts, accounts.wallets.find(wallet=>wallet.name==='Копилка' || wallet.name==='копилка').id).cost,800000)
+  accounts = applyCrypto(accounts, {kind:'crypto_income', asset:'USDT', amount:'100', wallet:'bybit'}).accounts
+  accounts = applyCrypto(accounts, {kind:'crypto_trade', asset:'BTC', spend:'100', amount:'0.0019', wallet:'bybit'}).accounts
+  assert.equal(accounts.wallets.find(wallet=>wallet.id==='bybit').coins.find(coin=>coin.asset==='BTC').amount,'0.0019')
 })
 test('Старые денежные записи получают категорию при чтении',t=>{
   const db = fixture(t)

@@ -39,14 +39,16 @@ function tokenUnits(raw) {
   return BigInt(raw)
 }
 export async function fetchRates() {
-  const [cbr, coins, binance] = await Promise.all([
+  const [cbr, coins, binance, bybit] = await Promise.all([
     tryJSON('https://www.cbr-xml-daily.ru/daily_json.js'),
     tryJSON('https://api.coingecko.com/api/v3/simple/price?ids=tether,bitcoin,ethereum,tron,binancecoin&vs_currencies=rub'),
-    tryJSON('https://api.binance.com/api/v3/ticker/price?symbols=%5B%22BTCUSDT%22%2C%22ETHUSDT%22%2C%22BNBUSDT%22%2C%22TRXUSDT%22%5D')
+    tryJSON('https://api.binance.com/api/v3/ticker/price?symbols=%5B%22BTCUSDT%22%2C%22ETHUSDT%22%2C%22BNBUSDT%22%2C%22TRXUSDT%22%5D'),
+    tryJSON('https://api.bybit.com/v5/market/tickers?category=spot')
   ])
   const usd = Number(cbr?.Valute?.USD?.Value) || 0
   const px = Object.fromEntries((Array.isArray(binance) ? binance : []).map(row => [row.symbol, Number(row.price)]))
   const fromBinance = symbol => usd && px[symbol] ? usd * px[symbol] : 0
+  const bybitPx = Object.fromEntries((bybit?.result?.list || []).map(row => [row.symbol, Number(row.ask1Price || row.lastPrice)]))
   const rates = {
     USD: usd || Number(coins?.tether?.rub) || 0,
     USDT: Number(coins?.tether?.rub) || usd || 0,
@@ -54,6 +56,8 @@ export async function fetchRates() {
     ETH: Number(coins?.ethereum?.rub) || fromBinance('ETHUSDT'),
     TRX: Number(coins?.tron?.rub) || fromBinance('TRXUSDT'),
     BNB: Number(coins?.binancecoin?.rub) || fromBinance('BNBUSDT'),
+    BYBIT_BTC: bybitPx.BTCUSDT || 0, BYBIT_ETH: bybitPx.ETHUSDT || 0,
+    BYBIT_BNB: bybitPx.BNBUSDT || 0, BYBIT_TRX: bybitPx.TRXUSDT || 0,
     updated: new Date().toISOString()
   }
   if (!rates.USDT && !rates.BTC) throw new Problem('Не удалось обновить курс. Повторите позже.', 502)
