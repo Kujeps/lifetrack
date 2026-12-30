@@ -17,6 +17,20 @@ function asking(text) {
 function mealEntry(kind, text) {
   return {kind, text: String(text || '').trim().slice(0, 200)}
 }
+const foldHabit = text => String(text || '').toLowerCase().replaceAll('ё', 'е')
+function usedTobacco(text) {
+  return /(выкурил|покурил|скурил|закурил|курнул|выкурила|покурила)/.test(foldHabit(text))
+}
+function habitBuy(text) {
+  const hay = foldHabit(text)
+  if (asking(text) || usedTobacco(text)) return null
+  if (!/(купил|купила|покупк|потратил|заплатил|отдал)/.test(hay)) return null
+  if (!/(стик|нео|\bglo\b|гло|heets|хитс|\biqos\b|айкос|сигар|кент)/.test(hay)) return null
+  const hit = hay.match(/за\s+(\d+(?:[.,]\d+)?)/) || hay.match(/(\d+(?:[.,]\d+)?)\s*(?:руб(?:л[а-я]*)?|₽)/)
+  const amount = hit ? Number(String(hit[1]).replace(',', '.')) : 0
+  if (!(amount > 0)) return null
+  return {kind:'expense', amount, text: String(text || '').trim().slice(0, 200)}
+}
 
 const defaultFallbacks = ['google/gemini-3.5-flash', 'google/gemini-3.8-flash', 'google/gemini-2.5-flash-lite']
 function modelChain(config) {
@@ -138,7 +152,8 @@ crypto_address (wallet, address только публичный адрес), cry
 Доллары и USDT для крипты считай как USDT. Перевод между своими счетами — не доход и не расход.
 drink (amount число, text напиток с единицей, например «пиво, бутылки», cost — общая стоимость в рублях только если названа,
 addExpense=true только если явно сказано записать расход; не дублируй этот расход в expense),
-smoke (amount число, product строго neo для стиков или cigarette для сигарет, разделяй на разные записи),
+smoke (amount число, product строго neo для стиков или cigarette для сигарет, разделяй на разные записи).
+Покупка стиков, Glo, HEETS, IQOS или сигарет — только expense. smoke пиши лишь если человек курил или использовал стик. При покупке не придумывай количество выкуренного.
 water (amount в мл, добавление), weight (amount кг), bedtime или wake (time в HH:MM),
 mood, energy, stress или sleepQuality (amount от 1 до 5, только явно названная оценка),
 breakfast, lunch, dinner или snacks (text блюда и количество), goal, warmup, workout или note (text подробности).
@@ -155,8 +170,10 @@ warmup — сделанная зарядка, workout — выполненная
     ],true)
     const json = parseJSON(raw)
     const meal = asking(transcript) ? null : mealFrom(transcript)
+    const buy = habitBuy(transcript)
     if (typeof json?.question === 'string') {
       if (meal) return [action.parse(mealEntry(meal, transcript))]
+      if (buy) return [action.parse({...classifyMoney(buy), amount: Math.round(buy.amount * 100)})]
       throw new Problem(json.question.slice(0,400))
     }
     let entries = json?.entries ?? [json]
@@ -169,6 +186,10 @@ warmup — сделанная зарядка, workout — выполненная
         next.text = transcript.trim().slice(0, 200)
       return next
     })
+    if (buy) {
+      entries = entries.filter(value => value?.kind !== 'smoke')
+      if (!entries.some(value => value?.kind === 'expense')) entries.push(buy)
+    }
     const looseDrinks = entries.filter(value => value?.kind === 'drink' && !(Number(value.amount) > 0))
     if (looseDrinks.length) {
       entries = entries.filter(value => !(value?.kind === 'drink' && !(Number(value.amount) > 0)))
@@ -178,7 +199,7 @@ warmup — сделанная зарядка, workout — выполненная
       else if (meal && extra) entries.push(mealEntry(meal, extra))
     }
     if (!entries.length && meal) entries = [mealEntry(meal, transcript)]
-    return entries.map(value=>{
+    const parsed = entries.map(value=>{
       if (['income','expense'].includes(value?.kind)) {
         value.amount = Math.round(value.amount * 100)
         value.text ||= ''
@@ -186,10 +207,15 @@ warmup — сделанная зарядка, workout — выполненная
       }
       if (value?.kind==='drink' && value.cost!=null) value.cost = Math.round(value.cost*100)
       if (['drink','smoke'].includes(value?.kind)) value.time ||= time
-      const parsed = action.safeParse(value)
-      if (!parsed.success) throw new Problem('Уточните запись: что и сколько?')
-      return parsed.data
-    })
+      const item = action.safeParse(value)
+      if (!item.success) {
+        if (buy && value?.kind === 'smoke') return null
+        throw new Problem('Уточните запись: что и сколько?')
+      }
+      return item.data
+    }).filter(Boolean)
+    if (!parsed.length && buy) return [action.parse({...classifyMoney(buy), amount: Math.round(buy.amount * 100)})]
+    return parsed
   }
   return {ask,voice,hear,parseEntries,estimate}
 }
