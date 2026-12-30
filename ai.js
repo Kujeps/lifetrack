@@ -14,14 +14,19 @@ function retryable(status) {
 
 export function createCoach(store, config) {
   async function chatOnce(model, models, messages, json, timeout) {
+    const fallbacks = models.filter(item => item !== model).slice(0, 2)
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST', signal: AbortSignal.timeout(timeout),
       headers: {Authorization: `Bearer ${config.OPENROUTER_API_KEY}`, 'Content-Type':'application/json'},
-      body: JSON.stringify({model, models, messages,
+      body: JSON.stringify({model, ...(fallbacks.length ? {models: [model, ...fallbacks]} : {}), messages,
         max_tokens: 1500, ...(json && {temperature:0,response_format:{type:'json_object'}})})
     })
     if (!response.ok) {
-      const error = new Problem(`Ошибка OpenRouter (${response.status}). Проверьте модель, ключ и баланс.`,502)
+      let detail = ''
+      try { detail = String((await response.json())?.error?.message || '').slice(0,180) } catch {}
+      const error = new Problem(detail
+        ? `Ошибка OpenRouter (${response.status}): ${detail}`
+        : `Ошибка OpenRouter (${response.status}). Проверьте модель, ключ и баланс.`,502)
       error.status = response.status
       throw error
     }
@@ -38,7 +43,7 @@ export function createCoach(store, config) {
       catch (error) {
         lastError = error
         if (error.status === 401 || error.status === 403) break
-        if (error.status && !retryable(error.status) && error.status < 500) break
+        if (error.status && !retryable(error.status) && error.status !== 400 && error.status < 500) break
       }
     }
     if (lastError?.name === 'TimeoutError' || lastError?.name === 'AbortError')

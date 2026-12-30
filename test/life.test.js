@@ -210,14 +210,16 @@ test('OpenRouter: если основная модель молчит, отве�
   const seen = []
   t.mock.method(globalThis,'fetch',async (_url,options)=>{
     const body = JSON.parse(options.body)
-    seen.push(body.model)
-    if(body.model==='google/gemini-3.5-flash-lite') return new Response('no',{status:503})
+    seen.push(body.models || [body.model])
+    assert.ok(!body.models || body.models.length <= 3)
+    if(body.model==='google/gemini-3.5-flash-lite') return new Response(JSON.stringify({error:{message:"'models' array must have 3 items or fewer."}}),{status:400})
     return Response.json({choices:[{message:{content:'{"entries":[{"kind":"expense","amount":3000,"text":"заправка"}]}'}}]})
   })
   const entries = await coach.parseEntries('заправился на 3000 рублей','12:00')
   assert.equal(entries[0].amount,300000)
   assert.equal(entries[0].subcategory,'Топливо')
-  assert.deepEqual(seen,['google/gemini-3.5-flash-lite','google/gemini-3.5-flash'])
+  assert.deepEqual(seen[0],['google/gemini-3.5-flash-lite','google/gemini-3.5-flash','google/gemini-3.8-flash'])
+  assert.equal(seen[1][0],'google/gemini-3.5-flash')
 })
 test('Бот: команды, голосовое → распознавание → подтверждение, AI-контекст и напоминание',async t=>{
   const db = fixture(t)
