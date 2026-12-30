@@ -16,7 +16,17 @@ export const coinInfo = {
   BTC: {decimals: 8, name: 'BTC'}, ETH: {decimals: 18, name: 'ETH'},
   BNB: {decimals: 18, name: 'BNB'}, TRX: {decimals: 6, name: 'TRX'}
 }
+const emptyRates = () => ({USD:0, USDT:0, BTC:0, ETH:0, BNB:0, TRX:0, BYBIT_BTC:0, BYBIT_ETH:0, BYBIT_BNB:0, BYBIT_TRX:0, updated:null})
 export const defaultAccounts = () => ({
+  items: [
+    {id:'cash', name:'Наличка', balance:0},
+    {id:'card', name:'Карта', balance:0}
+  ],
+  wallets: [],
+  rates: emptyRates(),
+  lots: []
+})
+export const ownerAccounts = () => ({
   items: [
     {id:'cash', name:'Наличка', balance:0},
     {id:'card', name:'Банковская карта', balance:0},
@@ -26,7 +36,7 @@ export const defaultAccounts = () => ({
     {id:'bybit', name:'Bybit', coins:[{asset:'USDT', amount:'0'}, {asset:'BTC', amount:'0'}], address:'', addresses:[]},
     {id:'trust', name:'Trust Wallet', coins:[{asset:'USDT', amount:'0'}, {asset:'BTC', amount:'0'}], address:'', addresses:[]}
   ],
-  rates: {USD:0, USDT:0, BTC:0, ETH:0, BNB:0, TRX:0, BYBIT_BTC:0, BYBIT_ETH:0, BYBIT_BNB:0, BYBIT_TRX:0, updated:null},
+  rates: emptyRates(),
   lots: []
 })
 export const investAssets = ['BTC', 'ETH', 'BNB', 'TRX']
@@ -153,14 +163,13 @@ export function normalizeAccounts(raw = {}) {
     .filter(item => item.id !== 'crypto' || item.balance)
     .map(item => ({...item, balance: Number(item.balance) || 0}))
   for (const item of base.items) if (!items.some(row => row.id === item.id)) items.push({...item})
-  const wallets = (raw.wallets?.length ? raw.wallets : base.wallets).map(wallet => {
+  const wallets = (Array.isArray(raw.wallets) ? raw.wallets : base.wallets).map(wallet => {
     const addresses = walletAddresses(wallet)
     return {
       id: wallet.id, name: wallet.name, parent: wallet.parent, address: addresses[0] || '', addresses,
       coins: (wallet.coins || []).map(coin => ({asset: coin.asset === 'USD' ? 'USDT' : coin.asset, amount: formatCoin(coin.amount)}))
     }
   })
-  for (const wallet of base.wallets) if (!wallets.some(row => row.id === wallet.id)) wallets.push({...wallet, coins: wallet.coins.map(coin => ({...coin}))})
   return reconcileLots({items, wallets, rates: {...base.rates, ...raw.rates}, lots: cleanLots(raw.lots)})
 }
 export function accountTotal(accounts) {
@@ -201,7 +210,8 @@ export function ensureWallet(accounts, hint, parent = 'trust') {
   const found = findWallet(data, hint)
   if (found) return {accounts: data, wallet: found}
   const name = String(hint || 'Кошелёк').trim() || 'Кошелёк'
-  const wallet = {id: `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, name, parent, coins: [], address: '', addresses: []}
+  const parentId = parent && data.wallets.some(wallet => wallet.id === parent) ? parent : undefined
+  const wallet = {id: `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, name, parent: parentId, coins: [], address: '', addresses: []}
   data.wallets.push(wallet)
   return {accounts: data, wallet}
 }

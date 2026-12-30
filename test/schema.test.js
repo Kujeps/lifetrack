@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { openStore } from '../store.js'
-import { defaultAccounts, localDate, monday } from '../shared.js'
+import { ownerAccounts, localDate, monday } from '../shared.js'
 
 const date = localDate()
 const owner = '123'
@@ -20,7 +20,7 @@ function legacyFile() {
     CREATE TABLE drafts(id TEXT PRIMARY KEY, date TEXT, value TEXT, expires INTEGER);
     CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);`)
   const day = {sleep:true, meals:1, foodNote:'каша', workout:null, workoutNote:'', hours:0, money:[{kind:'expense',amount:45000,text:'продукты'}], drinks:[], smoking:[], notes:'утро'}
-  const accounts = defaultAccounts()
+  const accounts = ownerAccounts()
   accounts.items = accounts.items.map(item => item.id==='cash' ? {...item, balance:150000} : item.id==='card' ? {...item, balance:250000} : item)
   db.prepare('INSERT INTO records VALUES (?,?,?,?)').run('day', date, JSON.stringify(day), 3)
   db.prepare('INSERT INTO records VALUES (?,?,?,?)').run('accounts', '', JSON.stringify(accounts), 2)

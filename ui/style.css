@@ -197,6 +197,7 @@ article { min-width: 0 }
 .accountSheet { position:fixed; inset:0; z-index:5; display:grid; place-items:end center; padding:18px; background:#1d1a2e66 }
 .accountSheet .card { width:min(440px,100%); margin-bottom:72px }
 .accountAddress { font-size:12px; overflow-wrap:anywhere }
+.accountAdd { display:flex; flex-wrap:wrap; gap:8px 16px }
 .accountEdit, .accountChild { display:flex; flex-direction:column; gap:10px }
 .accountChild { padding:10px 0 0 12px }
 .financeHero { display:flex; flex-direction:column; gap:16px }

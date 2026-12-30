@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { applyCrypto, applyPayDelta, blankDay, classifyMoney, defaultAccounts, defaultAiLimit, defaultSettings, expenses, finishWork, habitCounts, localDate, localTime, looksLikeSecret, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, normalizeAccounts, payDelta, shift, sleepMinutes, startWork, total, validZone, walletAddresses, workHours } from './shared.js'
+import { applyCrypto, applyPayDelta, blankDay, classifyMoney, defaultAccounts, defaultAiLimit, defaultSettings, expenses, finishWork, habitCounts, localDate, localTime, looksLikeSecret, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, normalizeAccounts, ownerAccounts, payDelta, shift, sleepMinutes, startWork, total, validZone, walletAddresses, workHours } from './shared.js'
 import { syncAccounts } from './crypto.js'
 
 export class Problem extends Error {
@@ -169,6 +169,11 @@ export function openStore(path, userId) {
   if (userId != null && userId !== '') migrateLegacy(db, userId)
   else db.exec(scopedSchema)
   ensureUserColumns(db)
+  if (userId != null && userId !== '' && userId !== 'demo') {
+    const uid = userIdOf(userId)
+    const saved = db.prepare('SELECT 1 FROM records WHERE user_id=? AND type=? AND date=?').get(uid, 'accounts', '')
+    if (!saved) db.prepare('INSERT INTO records VALUES (?,?,?,?,?)').run(uid, 'accounts', '', JSON.stringify(ownerAccounts()), 0)
+  }
   const goalTypes = new Set(['goals','monthGoals','yearGoals'])
   const key = (type, date) => type === 'settings' || type === 'accounts' ? '' : type === 'goals' ? monday(date) : type === 'monthGoals' ? date.slice(0,7) : type === 'yearGoals' ? date.slice(0,4) : date
   let marketQueue = Promise.resolve()

@@ -329,8 +329,9 @@ function patchWallet(accounts, id, next) {
   return {...accounts, wallets:accounts.wallets.map(wallet=>wallet.id===id?{...wallet,...next}:wallet)}
 }
 function RubFields({item, child, accounts, setAccounts}) {
+  const named = child || (item.id !== 'cash' && item.id !== 'card')
   return <>
-    {child && <label>Название счёта
+    {named && <label>Название счёта
       <input value={item.name} maxLength={40} onChange={e=>setAccounts(patchItem(accounts,item.id,{name:e.target.value}))}/>
     </label>}
     <label>{item.id==='card'?'На карте, ₽':`${item.name}, ₽`}
@@ -342,8 +343,9 @@ function RubFields({item, child, accounts, setAccounts}) {
 function CryptoFields({wallet, child, accounts, setAccounts}) {
   const addresses = wallet.addresses?.length ? wallet.addresses : [wallet.address||'']
   const setWallet = next => setAccounts(patchWallet(accounts,wallet.id,next))
+  const named = child || (wallet.id !== 'bybit' && wallet.id !== 'trust')
   return <>
-    {child ? <label>Название кошелька
+    {named ? <label>Название кошелька
       <input value={wallet.name} maxLength={40} onChange={e=>setWallet({name:e.target.value})}/>
     </label> : <b>{wallet.name}</b>}
     {(wallet.coins||[]).map(coin=><label key={coin.asset}>{coin.asset}
@@ -384,10 +386,14 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
     return {...data, items:data.items.map(item=>({...item,balance:item.balance/100}))}
   })
   const money = key==='money', drinks = key==='drinks', smoke = key==='smoking'
-  const focusId = key==='accounts' ? kind : null
+  const addingAccount = key==='accounts' && kind==='add-account'
+  const addingWallet = key==='accounts' && kind==='add-wallet'
+  const focusId = key==='accounts' && !addingAccount && !addingWallet ? kind : null
   const focusItem = focusId ? accounts.items.find(item=>item.id===focusId) : null
   const focusWallet = focusId ? accounts.wallets.find(wallet=>wallet.id===focusId) : null
-  const focusName = focusItem ? (focusItem.id==='card'?'На карте':focusItem.name) : focusWallet?.name
+  const focusName = addingAccount ? 'Новый счёт' : addingWallet ? 'Новый криптокошелёк' : focusItem ? (focusItem.id==='card'?'На карте':focusItem.name) : focusWallet?.name
+  const [newName,setNewName] = useState('')
+  const [newBalance,setNewBalance] = useState('0')
   const list = day[key]
   const dialog = useRef()
   useEffect(()=>{dialog.current.showModal()},[])
@@ -410,15 +416,23 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
     }
     if(key==='calendar') return go(date)
     if(key==='settings') return save('settings',readSettings(settings,form),timezone)
-    if(key==='accounts') return save('accounts',normalizeAccounts({
-      ...accounts,
-      items:accounts.items.map(item=>({...item, name:item.name.trim(), balance:Math.round(Number(item.balance||0)*100)})),
-      wallets:accounts.wallets.map(wallet=>{
-        const addresses = walletAddresses({...wallet, addresses:(wallet.addresses||[]).map(address=>address.trim()), address:(wallet.address||'').trim()})
-        return {...wallet, name:wallet.name.trim(), address:addresses[0]||'', addresses,
-          coins:(wallet.coins||[]).map(coin=>({asset:coin.asset, amount:formatCoin(coin.amount||0)}))}
-      })
-    }))
+    if(key==='accounts') {
+      const stamp = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2,6)}`
+      const next = addingAccount
+        ? {...accounts, items:[...accounts.items, {id:`a-${stamp}`, name:newName.trim(), balance:Number(newBalance||0)}]}
+        : addingWallet
+          ? {...accounts, wallets:[...accounts.wallets, {id:`w-${stamp}`, name:newName.trim(), coins:[{asset:'USDT',amount:'0'},{asset:'BTC',amount:'0'}], address:'', addresses:[]}]}
+          : accounts
+      return save('accounts',normalizeAccounts({
+        ...next,
+        items:next.items.map(item=>({...item, name:item.name.trim(), balance:Math.round(Number(item.balance||0)*100)})),
+        wallets:next.wallets.map(wallet=>{
+          const addresses = walletAddresses({...wallet, addresses:(wallet.addresses||[]).map(address=>address.trim()), address:(wallet.address||'').trim()})
+          return {...wallet, name:wallet.name.trim(), address:addresses[0]||'', addresses,
+            coins:(wallet.coins||[]).map(coin=>({asset:coin.asset, amount:formatCoin(coin.amount||0)}))}
+        })
+      }))
+    }
     if(key==='goals') {
       const type = kind==='month'?'monthGoals':kind==='year'?'yearGoals':'goals'
       const goals = state[type].value.slice()
@@ -446,7 +460,15 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
       {key in healthTitles ? <HealthForm field={key} day={day}/> :
         key==='calendar' ? <label>Дата<input type="date" name="date" defaultValue={state.date} min="1900-01-01" max={state.today} required/></label> :
         key==='accounts' ? <>
-          {focusItem || focusWallet ? <>
+          {addingAccount || addingWallet ? <>
+            <p>{addingWallet?'Назови кошелёк. Монеты и публичный адрес можно указать потом. Сид-фразу не указывай.':'Назови счёт и при желании укажи текущую сумму.'}</p>
+            <label>{addingWallet?'Название кошелька':'Название счёта'}
+              <input value={newName} maxLength={40} required onChange={e=>setNewName(e.target.value)} placeholder={addingWallet?'Например, Binance':'Например, вклад'}/>
+            </label>
+            {addingAccount && <label>Сумма, ₽
+              <input type="number" step="0.01" inputMode="decimal" value={newBalance} onChange={e=>setNewBalance(e.target.value)}/>
+            </label>}
+          </> : focusItem || focusWallet ? <>
             <p>{focusWallet?'Монеты и публичный адрес только этого кошелька. Сид-фразу не указывай.':'Измени сумму только этого счёта.'}</p>
             <div className="accountEdit">
               {focusItem ? <RubFields item={focusItem} child={!!focusItem.parent} accounts={accounts} setAccounts={setAccounts}/>
@@ -468,6 +490,10 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
               </div>)}
               {group.id==='trust'&&<button type="button" className="link" onClick={()=>setAccounts({...accounts,wallets:[...accounts.wallets,{id:`w-${Date.now()}`,name:'Копилка',parent:'trust',coins:[{asset:'USDT',amount:'0'}],address:'',addresses:[]}]})}>Добавить кошелёк Trust</button>}
             </div>)}
+            <div className="accountAdd">
+              <button type="button" className="link" onClick={()=>open('accounts',null,'add-account')}>Добавить счёт</button>
+              <button type="button" className="link" onClick={()=>open('accounts',null,'add-wallet')}>Добавить криптокошелёк</button>
+            </div>
           </>}
         </> : key==='settings' ? <>
           {!state.demo&&<IPhoneSetup/>}
@@ -546,7 +572,7 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
           {Object.entries(activities).map(([name,label])=><ActivityInput key={name} name={name} label={label} day={day}/>)}
         </> : <label>Как прошёл день?
           <textarea rows={5} name="text" defaultValue={list} maxLength={5000}/></label>}
-      <button className="primary" disabled={busy}>{key==='closed'?'Завершить день':key==='calendar'?'Перейти':!existing&&(money||drinks||smoke)?'Добавить':'Сохранить'}</button>
+      <button className="primary" disabled={busy || ((addingAccount||addingWallet) && !newName.trim())}>{key==='closed'?'Завершить день':key==='calendar'?'Перейти':addingAccount||addingWallet||(!existing&&(money||drinks||smoke))?'Добавить':'Сохранить'}</button>
       {money&&drinkExpenses(day).map((e,i)=><button className="row spread entry" key={i} type="button" onClick={()=>open('drinks')}>
         − {rub(e.cost)} · {e.text} <small>Из алкоголя</small></button>)}
       {Array.isArray(list)&&list.map((e,i)=><div className="row spread entry" key={i}>

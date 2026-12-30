@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { authorized, telegramUser } from '../api.js'
 import { dayKey, openStore } from '../store.js'
-import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, financeQuestion, sortFinance, classifyMoney, defaultAccounts, accountTotal, accountGroups, parseCrypto, applyCrypto, fromUnits, detectChain, walletAddresses, investValue, normalizeAccounts, paySource, startWork, finishWork, workMinutes, formatWork, blankDay } from '../shared.js'
+import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, financeQuestion, sortFinance, classifyMoney, defaultAccounts, ownerAccounts, accountTotal, accountGroups, parseCrypto, applyCrypto, fromUnits, detectChain, walletAddresses, investValue, normalizeAccounts, paySource, startWork, finishWork, workMinutes, formatWork, blankDay } from '../shared.js'
 import { createBot, describe } from '../bot.js'
 import { createCoach } from '../ai.js'
 
@@ -85,18 +85,19 @@ test('Вопросы о тратах считаются локально по к
 })
 test('Счета: общий баланс, карта с накоплениями и сохранение',t=>{
   const db = fixture(t)
-  const start = defaultAccounts()
+  const start = ownerAccounts()
   assert.equal(accountTotal(start),0)
   assert.deepEqual(accountGroups(start).map(group=>[group.name,group.children.map(child=>child.name)]),[
     ['Наличка',[]],['Банковская карта',['Накопительный счёт']]
   ])
   const items = start.items.map(item => item.id==='cash'?{...item,balance:1500000}:
     item.id==='card'?{...item,balance:13500000}:item.id==='savings'?{...item,balance:40000000}:item)
-  db.save({type:'accounts',date,value:{items},version:0})
+  db.save({type:'accounts',date,value:{items, wallets:start.wallets},version:0})
   const saved = db.snapshot(date).accounts
   assert.equal(saved.version,1)
   assert.equal(accountTotal(saved.value),55000000)
   assert.equal(accountGroups(saved.value).find(group=>group.id==='card').total,53500000)
+  assert.equal(saved.value.wallets.some(wallet=>wallet.id==='bybit'), true)
 })
 test('Работа считается по кнопкам начал и закончил',()=>{
   let day = startWork(blankDay(),'10:05')
@@ -113,7 +114,7 @@ test('Работа считается по кнопкам начал и зако
 test('Названный счёт списывается с расхода и возвращается при удалении',t=>{
   const db = fixture(t)
   const start = defaultAccounts()
-  db.save({type:'accounts',date,value:{items:start.items.map(item=>item.id==='cash'?{...item,balance:100000}:item.id==='card'?{...item,balance:500000}:item)},version:0})
+  db.save({type:'accounts',date,value:{items:start.items.map(item=>item.id==='cash'?{...item,balance:100000}:item.id==='card'?{...item,balance:500000}:item), wallets:[]},version:0})
   assert.equal(paySource('купил стики за 220 рублей наличкой'),'cash')
   assert.equal(paySource('продукты 450 картой'),'card')
   assert.equal(paySource('продукты 450'),null)
@@ -137,7 +138,7 @@ test('Крипта: фразы бота, перевод, покупка и то�
   assert.equal(parseCrypto('купил 0.01 биткоина на байбите')[0].amount,'0.01')
   assert.equal(parseCrypto('конвертировал 100 usdt в биткоин на байбите получил 0.00205')[0].amount,'0.00205')
   assert.equal(fromUnits(1234567n,'USDT'),'1.234567')
-  let accounts = defaultAccounts()
+  let accounts = ownerAccounts()
   accounts.rates = {USD:80, USDT:80, BTC:4000000, ETH:0, BNB:0, TRX:0, updated:'2026-12-30'}
   accounts = applyCrypto(accounts, {kind:'crypto_income', asset:'USDT', amount:'300.123456', wallet:'bybit'}).accounts
   assert.equal(accounts.wallets.find(wallet=>wallet.id==='bybit').coins[0].amount,'300.123456')
@@ -170,7 +171,7 @@ test('Крипта: фразы бота, перевод, покупка и то�
 })
 test('Криптосчета сверяются сами, пока интервал не вышел сеть не нужна',async t=>{
   const db = fixture(t)
-  const accounts = defaultAccounts()
+  const accounts = ownerAccounts()
   accounts.rates = {USD:80, USDT:80, BTC:4000000, ETH:0, BNB:0, TRX:0, BYBIT_BTC:0, BYBIT_ETH:0, BYBIT_BNB:0, BYBIT_TRX:0, updated:new Date().toISOString()}
   db.save({type:'accounts',date,value:accounts,version:0})
   db.setMeta('cryptoSync', Date.now())
