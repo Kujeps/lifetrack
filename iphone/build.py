@@ -69,19 +69,14 @@ action("choosefrommenu", GroupingIdentifier=menu, WFControlFlowMode=0,
        WFMenuItems=options, WFMenuPrompt="Жизнь · Что записать?")
 action("choosefrommenu", GroupingIdentifier=menu, WFControlFlowMode=1, WFMenuItemTitle=options[0])
 spoken = action("dictatetext", "Диктовка", WFSpeechLanguage="ru-RU", WFDictateTextStopListening="On Tap")
-action("alert", WFAlertActionTitle="Распознано", WFAlertActionMessage=text(spoken),
-       WFAlertActionCancelButtonShown=False)
 voice_menu = uid()
-voice_options = ["Отправить", "Дописать голосом", "Исправить текстом"]
+voice_options = ["Да, отправить", "Изменить"]
 action("choosefrommenu", GroupingIdentifier=voice_menu, WFControlFlowMode=0,
-       WFMenuItems=voice_options, WFMenuPrompt="Фраза целая? Если диктовка оборвалась — допишите.")
+       WFMenuItems=voice_options, WFMenuPrompt=text("Распознано\n", spoken))
 action("choosefrommenu", GroupingIdentifier=voice_menu, WFControlFlowMode=1, WFMenuItemTitle=voice_options[0])
 action("gettext", "Готовая запись", WFTextActionText=text(spoken))
 action("choosefrommenu", GroupingIdentifier=voice_menu, WFControlFlowMode=1, WFMenuItemTitle=voice_options[1])
-more = action("dictatetext", "Дополнение", WFSpeechLanguage="ru-RU", WFDictateTextStopListening="On Tap")
-action("gettext", "Склеенная запись", WFTextActionText=text(spoken, " ", more))
-action("choosefrommenu", GroupingIdentifier=voice_menu, WFControlFlowMode=1, WFMenuItemTitle=voice_options[2])
-action("ask", "Исправленный текст", WFInputType="Text", WFAskActionPrompt="Исправьте или допишите фразу.",
+action("ask", "Исправленный текст", WFInputType="Text", WFAskActionPrompt="Распознано",
        WFAskActionDefaultAnswer=text(spoken))
 action("choosefrommenu", "Голосовая запись", GroupingIdentifier=voice_menu, WFControlFlowMode=2)
 action("choosefrommenu", GroupingIdentifier=menu, WFControlFlowMode=1, WFMenuItemTitle=options[1])
