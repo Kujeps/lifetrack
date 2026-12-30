@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { authorized } from '../api.js'
 import { dayKey, openStore } from '../store.js'
-import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, financeQuestion, sortFinance, classifyMoney, defaultAccounts, accountTotal, accountGroups, parseCrypto, applyCrypto, fromUnits, detectChain, walletAddresses, investValue, normalizeAccounts, paySource } from '../shared.js'
+import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, financeQuestion, sortFinance, classifyMoney, defaultAccounts, accountTotal, accountGroups, parseCrypto, applyCrypto, fromUnits, detectChain, walletAddresses, investValue, normalizeAccounts, paySource, startWork, finishWork, workMinutes, formatWork, blankDay } from '../shared.js'
 import { createBot, describe } from '../bot.js'
 import { createCoach } from '../ai.js'
 
@@ -92,6 +92,18 @@ test('Счета: общий баланс, карта с накоплениям�
   assert.equal(saved.version,1)
   assert.equal(accountTotal(saved.value),55000000)
   assert.equal(accountGroups(saved.value).find(group=>group.id==='card').total,53500000)
+})
+test('Работа считается по кнопкам начал и закончил',()=>{
+  let day = startWork(blankDay(),'10:05')
+  assert.equal(day.work[0].start,'10:05')
+  assert.equal(workMinutes(day,'10:50'),45)
+  day = finishWork(day,'10:50')
+  assert.equal(day.hours,0.75)
+  assert.equal(formatWork(workMinutes(day)),'45 мин')
+  day = finishWork(startWork(day,'14:00'),'15:10')
+  assert.equal(workMinutes(day),115)
+  assert.equal(formatWork(115),'1 ч 55 мин')
+  assert.equal(workMinutes({hours:2,work:[]}),120)
 })
 test('Названный счёт списывается с расхода и возвращается при удалении',t=>{
   const db = fixture(t)
@@ -299,6 +311,16 @@ test('Покурил стик пишется даже если модель не
   assert.equal(fallback[0].kind,'smoke')
   assert.equal(fallback[0].amount,1)
   assert.equal(fallback[0].product,'neo')
+})
+test('Начал и закончил работу распознаются без модели',async t=>{
+  const db = fixture(t)
+  const coach = createCoach(db,{OPENROUTER_API_KEY:'test', MODEL:'google/gemini-3.5-flash-lite'})
+  t.mock.method(globalThis,'fetch',async ()=>Response.json({choices:[{message:{content:'{"entries":[]}'}}]}))
+  assert.equal((await coach.parseEntries('начал работать','10:05'))[0].kind,'work_start')
+  assert.equal((await coach.parseEntries('закончил работу','10:50'))[0].kind,'work_end')
+  db.applyEntries(date,[{kind:'work_start',time:'10:05'}])
+  db.applyEntries(date,[{kind:'work_end',time:'10:50'}])
+  assert.equal(db.get('day',date).value.hours,0.75)
 })
 test('Бот: команды, голосовое → распознавание → подтверждение, AI-контекст и напоминание',async t=>{
   const db = fixture(t)

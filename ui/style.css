@@ -142,6 +142,9 @@ article { min-width: 0 }
 .switch:after { content:''; display:block; width:20px; height:20px; background:white; border-radius:50%; box-shadow:0 1px 3px #24223c29; transition:transform .18s }
 .switch.on { background: var(--accent) }
 .switch.on:after { transform:translateX(18px) }
+.workOpen { margin: -8px 0 0; font-size: 13px; color: var(--muted) }
+.workActions { display:flex; width:100% }
+.workActions .primary { width:100%; min-height:36px; border-radius:12px }
 .step { gap: 7px }
 .step button,.quick { border-radius: 12px; background:var(--light); color: var(--accent); height:36px; min-width:36px }
 .step button:first-child { background:#f3f3f8; color:#605e72 }

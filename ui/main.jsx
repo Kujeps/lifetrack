@@ -9,7 +9,7 @@ import Landscape from './Landscape'
 import Finance from './Finance'
 import {HealthCards, HealthForm, HealthSettings, HealthStats, Nutrition, SleepCard, healthFields, healthTitles, readSettings} from './Health'
 import {accountGroups,accountTotal,classifyMoney,defaultAccounts,drinkExpenses,expenses,financeCatalog,formatCoin,habitCounts,normalizeAccounts,payLabels,paySource,products,walletAddresses,walletGroups} from '../shared.js'
-import {activities, atNoon, monday, shift, range, total, summary, prompts, mealKeys, mealLabels, mealsFor, mealFields, stepMeals} from '../shared.js'
+import {activities, atNoon, monday, shift, range, total, summary, prompts, mealKeys, mealLabels, mealsFor, mealFields, stepMeals, finishWork, formatWork, openWork, startWork, workMinutes} from '../shared.js'
 
 const tg = window.Telegram?.WebApp
 tg?.ready()
@@ -96,12 +96,20 @@ function Goals({state,open,save,preview=false,navigate}) {
 function Diary({state,save,open,busy,estimate,navigate}) {
   const day = state.day.value
   const change = fields => save('day',{...day,...fields})
+  const clock = () => new Date().toLocaleTimeString('en-GB',{timeZone:state.zone,hour:'2-digit',minute:'2-digit'})
+  const [now,setNow] = useState(clock)
+  const working = openWork(day)
+  useEffect(()=>{
+    setNow(clock())
+    if(!working) return
+    const id = setInterval(()=>setNow(clock()),30000)
+    return ()=>clearInterval(id)
+  },[working?.start,state.zone])
   const dishes = mealKeys.filter(k=>day.mealDetails?.[k]).map(k=>`${mealLabels[k]}: ${day.mealDetails[k]}`)
   if (day.snacks) dishes.push(`Перекусы: ${day.snacks}`)
   const counts = habitCounts(day)
   function addSmoke(product) {
-    const time = new Date().toLocaleTimeString('en-GB',{timeZone:state.zone,hour:'2-digit',minute:'2-digit'})
-    change({smoking:[...day.smoking,{product,time,amount:1}]})
+    change({smoking:[...day.smoking,{product,time:clock(),amount:1}]})
   }
   const heading = (icon,color,label,key) => <button className="row head" onClick={()=>open(key)}>
     <Icon icon={icon} color={color}/><h3>{label}</h3><ChevronRight size={17}/></button>
@@ -138,8 +146,13 @@ function Diary({state,save,open,busy,estimate,navigate}) {
       </div>
       <div className="card metric">
         {heading(BriefcaseBusiness,'blue','Работа','hours')}
-        <div className="row spread"><button onClick={()=>open('hours')}><strong>{day.hours} <small>ч</small></strong></button>
-          <Stepper label="работа" value={day.hours} max={24} change={hours=>change({hours,hoursLogged:true})}/></div>
+        <button onClick={()=>open('hours')}><strong>{formatWork(workMinutes(day, working?now:null))}</strong></button>
+        {working && <p className="workOpen">Идёт с {working.start}</p>}
+        <div className="workActions">
+          {working
+            ? <button className="primary" disabled={busy} onClick={()=>change(finishWork(day, clock()))}>Закончил</button>
+            : <button className="primary" disabled={busy} onClick={()=>change(startWork(day, clock()))}>Начал</button>}
+        </div>
       </div>
       <HealthCards {...{state,open,heading,change,busy}}/>
       <section className="wide card finances">
@@ -188,7 +201,7 @@ function Stats({state,navigate}) {
       {[['Сон по режиму',s.sleep],['3 приёма пищи',s.food],['Зарядка',s.warmup],['Основная тренировка',s.training]].map(([label,pct])=><div key={label}>
         <div className="row spread">{label}<b>{pct===null?'—':`${pct}%`}</b></div><div className="track"><i style={{width:`${pct||0}%`}}/></div></div>)}
       <button className="row spread link" onClick={()=>navigate(1)}>{month?'Цели месяца':'Цели недели'} <b>{goals.filter(g=>g.done).length} из {goals.length}</b></button>
-      <div className="row spread">Работа <b>{Number(s.hours.toFixed(2))} ч</b></div>
+      <div className="row spread">Работа <b>{formatWork(s.hours*60)}</b></div>
       <button className="row spread link" onClick={()=>navigate(2)}>Доход <b className="teal">{rub(s.income)}</b></button>
       <button className="row spread link" onClick={()=>navigate(2)}>Расход <b className="red">{rub(s.expense)}</b></button>
     </section>
@@ -384,7 +397,11 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
       goals[index??goals.length] = {text,done:goals[index]?.done||false}
       return save(type,goals)
     }
-    if(key==='hours') return save('day',{...day,hours:Number(amount),hoursLogged:true})
+    if(key==='hours') {
+      const hours = Number(amount)
+      const same = Math.abs(hours - (Number(day.hours)||0)) < 0.001
+      return save('day',{...day,hours,hoursLogged:true,work:same?(day.work||[]):[]})
+    }
     let value = text
     if(money||drinks||smoke) {
       const record = money ? classifyMoney({text,kind:income?'income':'expense',amount:Math.round(Number(amount)*100),category:moneyCategory,subcategory:moneySub,...(payAccount?{account:payAccount}:{})}) : {text,time,amount:Number(amount)}
@@ -437,7 +454,18 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
             const type = kind==='month'?'monthGoals':kind==='year'?'yearGoals':'goals'
             save(type,state[type].value.filter((_,i)=>index!==i))
           }}>Удалить цель</button>}
-        </> : money||drinks||smoke||key==='hours' ? <>
+        </> : key==='hours' ? <>
+          <p>Нажми «Начал» и «Закончил» на карточке. Здесь можно поправить итог или удалить отрезок.</p>
+          {(day.work||[]).map((session,i)=><div className="row spread entry" key={i}>
+            <span>{session.start} — {session.end || 'сейчас'}</span>
+            <button type="button" aria-label="Удалить отрезок" onClick={()=>{
+              const work = day.work.filter((_,j)=>i!==j)
+              save('day',{...day,work,hours:work.length?day.hours:0,hoursLogged:true})
+            }}><Trash2 size={17}/></button>
+          </div>)}
+          <label>Часы работы за день
+            <input type="number" name="amount" step={0.01} min={0} max={48} required inputMode="decimal" defaultValue={day.hours}/></label>
+        </> : money||drinks||smoke ? <>
           {money&&<div className="choice"><button type="button" aria-pressed={!income} onClick={()=>{
             setIncome(false)
             const next = classifyMoney({kind:'expense',amount:1,text:moneyText})

@@ -11,6 +11,7 @@ const commands = {
 const kinds = {income:'Доход',expense:'Расход',drink:'Алкоголь',goal:'Цель',...activities,note:'Заметка',
   crypto_income:'Криптопоступление',crypto_transfer:'Криптоперевод',crypto_trade:'Покупка монеты',
   crypto_address:'Адрес кошелька',crypto_sync:'Сверка крипты',
+  work_start:'Начал работу',work_end:'Закончил работу',
   ...feelings,...mealLabels,snacks:'Перекусы',water:'Вода',weight:'Вес',sleepQuality:'Качество сна',bedtime:'Заснул',wake:'Проснулся'}
 export function describe(a) {
   if (a.kind==='crypto_income') return `Криптопоступление: ${a.amount} ${a.asset} → ${a.wallet}`

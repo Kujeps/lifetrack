@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { applyCrypto, applyPayDelta, blankDay, classifyMoney, defaultAccounts, defaultSettings, expenses, habitCounts, localDate, localTime, looksLikeSecret, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, normalizeAccounts, payDelta, shift, sleepMinutes, total, walletAddresses } from './shared.js'
+import { applyCrypto, applyPayDelta, blankDay, classifyMoney, defaultAccounts, defaultSettings, expenses, finishWork, habitCounts, localDate, localTime, looksLikeSecret, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, normalizeAccounts, payDelta, shift, sleepMinutes, startWork, total, walletAddresses, workHours } from './shared.js'
 import { syncAccounts } from './crypto.js'
 
 export class Problem extends Error {
@@ -30,7 +30,8 @@ const day = z.object({
   mealDetails: z.record(z.enum(mealKeys),z.string().trim().max(500).nullable()).optional(),
   warmup: z.boolean().nullable().default(null), warmupNote: z.string().max(500).default(''),
   workout: z.boolean().nullable(), workoutNote: z.string().max(500),
-  hours: z.number().min(0).max(24), money: z.array(money).max(300),
+  hours: z.number().min(0).max(48), work: z.array(z.object({start: time, end: time.nullable()})).max(20).default([]),
+  money: z.array(money).max(300),
   drinks: z.array(drink).max(100), smoking: z.array(smoke).max(500), notes: z.string().max(5000)
 }).refine(d=>!d.bedtime || d.bedtime!==d.wake).transform(d=>d.mealDetails ? {...d,...mealFields(d.mealDetails)} : d)
 const packSize = z.int().min(1).max(500)
@@ -96,6 +97,7 @@ export const action = z.discriminatedUnion('kind', [
   z.object({kind:z.enum(['bedtime','wake']),time}),
   z.object({kind:z.enum([...mealKeys,'snacks']),text:label}),
   z.object({kind: z.enum(['goal','note','warmup','workout']), text: label}),
+  z.object({kind: z.enum(['work_start','work_end']), time: time.optional()}),
   z.object({kind:z.literal('crypto_income'), asset:z.enum(['USDT','BTC','ETH','BNB','TRX']), amount:coinAmount, wallet:label, text:z.string().max(200).optional()}),
   z.object({kind:z.literal('crypto_transfer'), asset:z.enum(['USDT','BTC','ETH','BNB','TRX']), amount:coinAmount.optional(), from:label, to:label, all:z.boolean().optional(), text:z.string().max(200).optional()}),
   z.object({kind:z.literal('crypto_trade'), asset:z.enum(['BTC','ETH','BNB','TRX']), spend:coinAmount.optional(), spendAsset:z.enum(['USDT','BTC','ETH','BNB','TRX']).default('USDT'), wallet:label, amount:coinAmount.optional(), text:z.string().max(200).optional()}).refine(value => value.spend || value.amount),
@@ -130,6 +132,10 @@ export function openStore(path) {
       const sameMenu = JSON.stringify(menuFor(old.value))===JSON.stringify(menuFor(data))
       data.nutrition = estimate ? nutrition.parse(estimate) : sameMenu ? old.value.nutrition : null
       data.money = data.money.map(classifyMoney)
+      if (data.work?.length) {
+        data.hours = workHours(data)
+        data.hoursLogged = true
+      }
     }
     db.prepare('INSERT OR REPLACE INTO records VALUES (?,?,?,?)').run(type,key(type,date),JSON.stringify(data),version+1)
     if (type==='day') {
@@ -218,6 +224,8 @@ export function openStore(path) {
             value[note] = [value[note],a.text].filter(Boolean).join('\n')
             break
           }
+          case 'work_start': Object.assign(value, startWork(value, a.time || localTime())); break
+          case 'work_end': Object.assign(value, finishWork(value, a.time || localTime())); break
         }
         save({type,date,value,version})
       }

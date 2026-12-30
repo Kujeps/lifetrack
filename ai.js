@@ -42,6 +42,15 @@ function smokeFrom(text) {
   if (!(amount > 0) || amount > 500) return null
   return {kind:'smoke', amount, product: smokeProduct(text) || 'neo'}
 }
+function workFrom(text) {
+  const hay = foldHabit(text)
+  if (asking(text)) return null
+  if (/(закончил|закончила|завершил|завершила|перестал|перестала).{0,16}работ|закончил работать|работу закончил/.test(hay))
+    return {kind:'work_end'}
+  if (/(начал|начала|сел|села|приступил|приступила).{0,16}работ|начал работать|села работать|сел работать/.test(hay))
+    return {kind:'work_start'}
+  return null
+}
 function habitBuy(text) {
   const hay = foldHabit(text)
   if (asking(text) || usedTobacco(text)) return null
@@ -178,7 +187,8 @@ smoke (amount число, product строго neo для стиков или ci
 Покупка стиков, Glo, HEETS, IQOS или сигарет — только expense. smoke пиши лишь если человек курил или использовал стик. При покупке не придумывай количество выкуренного.
 water (amount в мл, добавление), weight (amount кг), bedtime или wake (time в HH:MM),
 mood, energy, stress или sleepQuality (amount от 1 до 5, только явно названная оценка),
-breakfast, lunch, dinner или snacks (text блюда и количество), goal, warmup, workout или note (text подробности).
+breakfast, lunch, dinner или snacks (text блюда и количество), goal, warmup, workout или note (text подробности),
+work_start если начал работать, work_end если закончил работать.
 Для еды всегда указывай kind. «Позавтракал», «завтрак» — breakfast; обед — lunch; ужин — dinner.
 Весь состав одного приёма пищи, включая чай или кофе без объёма, пиши одной записью breakfast/lunch/dinner.
 Не возвращай запись еды без kind. Пример: «позавтракал овсянку и чай» → {"entries":[{"kind":"breakfast","text":"овсянка, чай"}]}.
@@ -194,10 +204,12 @@ warmup — сделанная зарядка, workout — выполненная
     const meal = asking(transcript) ? null : mealFrom(transcript)
     const buy = habitBuy(transcript)
     const smoked = smokeFrom(transcript)
+    const work = workFrom(transcript)
     if (typeof json?.question === 'string') {
       if (meal) return [action.parse(mealEntry(meal, transcript))]
       if (buy) return withPay([action.parse({...classifyMoney(buy), amount: Math.round(buy.amount * 100)})], transcript)
       if (smoked) return [action.parse({...smoked, time})]
+      if (work) return [action.parse({...work, time})]
       throw new Problem(json.question.slice(0,400))
     }
     let entries = json?.entries ?? [json]
@@ -230,6 +242,7 @@ warmup — сделанная зарядка, workout — выполненная
     }
     if (!entries.length && meal) entries = [mealEntry(meal, transcript)]
     if (!entries.length && smoked) entries = [{...smoked, time}]
+    if (work && !entries.some(value => value?.kind === 'work_start' || value?.kind === 'work_end')) entries = [{...work, time}]
     const parsed = entries.map(value=>{
       if (['income','expense'].includes(value?.kind)) {
         value.amount = Math.round(value.amount * 100)
@@ -237,7 +250,7 @@ warmup — сделанная зарядка, workout — выполненная
         Object.assign(value, classifyMoney(value))
       }
       if (value?.kind==='drink' && value.cost!=null) value.cost = Math.round(value.cost*100)
-      if (['drink','smoke'].includes(value?.kind)) value.time ||= time
+      if (['drink','smoke','work_start','work_end'].includes(value?.kind)) value.time ||= time
       const item = action.safeParse(value)
       if (!item.success) {
         if (buy && value?.kind === 'smoke') return null
@@ -248,6 +261,7 @@ warmup — сделанная зарядка, workout — выполненная
     }).filter(Boolean)
     if (!parsed.length && buy) return withPay([action.parse({...classifyMoney(buy), amount: Math.round(buy.amount * 100)})], transcript)
     if (!parsed.length && smoked) return [action.parse({...smoked, time})]
+    if (!parsed.length && work) return [action.parse({...work, time})]
     return withPay(parsed, transcript)
   }
   return {ask,voice,hear,parseEntries,estimate}

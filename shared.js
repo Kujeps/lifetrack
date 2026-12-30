@@ -1,6 +1,6 @@
 export const blankDay = () => ({
   sleep: null, meals: 0, foodNote: '', warmup: null, warmupNote: '', workout: null, workoutNote: '',
-  hours: 0, money: [], drinks: [], smoking: [], notes: '', closed:false,
+  hours: 0, work: [], money: [], drinks: [], smoking: [], notes: '', closed:false,
   bedtime:null, wake:null, sleepQuality:null, water:null, weight:null,
   mood:null, energy:null, stress:null, snacks:'', nutrition:null
 })
@@ -337,13 +337,50 @@ export function sleepMinutes({bedtime,wake}) {
 export function duration(minutes) {
   return minutes==null ? '—' : `${Math.floor(minutes/60)} ч ${minutes%60} мин`
 }
+const clockMinutes = value => Number(value.slice(0,2))*60+Number(value.slice(3))
+export function sessionMinutes(session, now) {
+  if (!session?.start) return 0
+  const end = session.end || now
+  if (!end) return 0
+  return (clockMinutes(end) - clockMinutes(session.start) + 1440) % 1440
+}
+export function workMinutes(day, now) {
+  const sessions = day?.work || []
+  if (!sessions.length) return Math.round((Number(day?.hours) || 0) * 60)
+  return sessions.reduce((sum, session) => sum + sessionMinutes(session, session.end ? null : now), 0)
+}
+export function workHours(day) {
+  return Math.round(workMinutes(day) / 60 * 100) / 100
+}
+export function formatWork(minutes) {
+  const total = Math.max(0, Math.round(minutes || 0))
+  const hours = Math.floor(total / 60), mins = total % 60
+  if (!hours) return `${mins} мин`
+  if (!mins) return `${hours} ч`
+  return `${hours} ч ${mins} мин`
+}
+export function openWork(day) {
+  return (day?.work || []).find(session => session.start && !session.end) || null
+}
+export function startWork(day, time) {
+  if (openWork(day)) return day
+  const work = [...(day.work || []), {start: time, end: null}]
+  return {...day, work, hours: workHours({...day, work}), hoursLogged: true}
+}
+export function finishWork(day, time) {
+  const work = (day.work || []).map(session => ({...session}))
+  const open = [...work].reverse().find(session => session.start && !session.end)
+  if (!open) return day
+  open.end = time
+  return {...day, work, hours: workHours({...day, work}), hoursLogged: true}
+}
 export function missing(day) {
   if (day.closed) return []
   return [
     day.sleep==null && !sleepMinutes(day) && 'сон',
     ...mealKeys.filter(k=>mealsFor(day)[k]===null).map(k=>mealLabels[k].toLowerCase()),
     day.water==null && 'вода',...Object.keys(feelings).filter(k=>day[k]==null).map(k=>feelings[k].toLowerCase()),
-    !day.hours && !day.hoursLogged && 'часы работы'
+    !day.hours && !day.hoursLogged && !openWork(day) && 'часы работы'
   ].filter(Boolean)
 }
 
@@ -742,7 +779,7 @@ export function summary(days, dates) {
   return {
     count: records.length, sleep: pct(d => d.sleep), food: pct(d => d.closed || d.meals===3 ? d.meals===3 : null),
     warmup: pct(d => d.warmup ?? (d.closed?false:null)), training: pct(d => d.workout ?? (d.closed?false:null)), income: sum(d => total(d.money, 'income')),
-    expense: sum(expenses), hours: sum(d => d.hours * 100) / 100,
+    expense: sum(expenses), hours: sum(d => workHours(d) * 100) / 100,
     neo:sum(d=>smokes(d,'neo')), cigarettes: sum(d => smokes(d,'cigarette')), drinks: sum(d => d.drinks.length)
   }
 }
