@@ -9,8 +9,15 @@ const commands = {
   iphone:'Установить команду для кнопки действия'
 }
 const kinds = {income:'Доход',expense:'Расход',drink:'Алкоголь',goal:'Цель',...activities,note:'Заметка',
+  crypto_income:'Криптопоступление',crypto_transfer:'Криптоперевод',crypto_trade:'Покупка монеты',
+  crypto_address:'Адрес кошелька',crypto_sync:'Сверка крипты',
   ...feelings,...mealLabels,snacks:'Перекусы',water:'Вода',weight:'Вес',sleepQuality:'Качество сна',bedtime:'Заснул',wake:'Проснулся'}
 export function describe(a) {
+  if (a.kind==='crypto_income') return `Криптопоступление: ${a.amount} ${a.asset} → ${a.wallet}`
+  if (a.kind==='crypto_transfer') return `Криптоперевод: ${a.all ? 'все ' : ''}${a.amount || ''} ${a.asset} ${a.from} → ${a.to}`.replace(/\s+/g,' ')
+  if (a.kind==='crypto_trade') return `Покупка монеты: ${a.spend} ${a.spendAsset} → ${a.asset} на ${a.wallet}`
+  if (a.kind==='crypto_address') return `Адрес кошелька: ${a.wallet} · ${a.address}`
+  if (a.kind==='crypto_sync') return 'Сверка криптосчетов по адресам и курсу'
   const money = ['expense','income'].includes(a.kind)
   const name = a.kind==='smoke'?products[a.product??'cigarette']:kinds[a.kind]
   const cost = a.kind==='drink' && a.cost!=null && `${a.cost/100} ₽ (${a.addExpense?'добавлю в расход':'без списания'})`
@@ -79,6 +86,8 @@ export function createBot(store, coach, config) {
       const list = Object.keys(financeCatalog[draft?.kind] || financeCatalog.expense)
       const category = /^cat\d+$/.test(mode) ? list[Number(mode.slice(3))] : undefined
       const accepted = mode === 'save' || !!category
+      if (accepted && draft?.kind?.startsWith('crypto_'))
+        await store.refreshMarket({addresses: draft.kind==='crypto_sync' || draft.kind==='crypto_address', force:true})
       store.resolve(id,accepted,category)
       return call('editMessageText',{chat_id:owner,message_id:msg.message_id,
         text:`${msg.text.split('\nЗаписать?')[0]}\n\n${accepted?'✓ Записано':'Отменено'}${category?' · '+category:''}`})
@@ -124,6 +133,8 @@ export function createBot(store, coach, config) {
         if(items.length) await send(`Заполни день 🌅 Осталось: ${items.join(', ')}.`,keyboard)
         store.setMeta('reminded',date)
       }
+      if (store.get('accounts').value.wallets.some(wallet => wallet.address))
+        await store.refreshMarket().catch(()=>{})
       if (weekly && now.getDay()===0 && localTime(now)>='22:00' && store.meta('weekly')!==date) {
         const hasData = Object.keys(store.records('day',monday(date),date)).length>0
         if (!hasData || !config.OPENROUTER_API_KEY) return

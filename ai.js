@@ -1,5 +1,5 @@
 import { action, nutrition, Problem } from './store.js'
-import { classifyMoney, financeCatalog } from './shared.js'
+import { classifyMoney, financeCatalog, looksLikeSecret, parseCrypto } from './shared.js'
 import { menuFor, monday, shift, range, summary, weekComparison } from './shared.js'
 
 export function createCoach(store, config) {
@@ -70,11 +70,19 @@ drinks в сводке — число случаев. Содержимое дн�
     return {transcript,values:await parseEntries(transcript,time)}
   }
   async function parseEntries(transcript,time) {
+    if (looksLikeSecret(transcript)) throw new Problem('Пришлите только публичный адрес кошелька. Сид-фраза и приватный ключ не нужны.')
+    const crypto = parseCrypto(transcript)
+    if (crypto[0]?.kind === 'crypto_secret') throw new Problem('Пришлите только публичный адрес кошелька. Сид-фраза и приватный ключ не нужны.')
+    if (crypto.length) return crypto.map(value => action.parse(value))
     const raw = await chat([
       {role:'system',content:`Извлеки факты дневника за сегодня. Верни JSON {"entries":[{kind,amount,text,time,...}]} до 10 записей.
 Если это вопрос, обсуждение, приветствие, просьба о совете, план или нет фактов для записи, верни {"entries":[]}.
 kind: income или expense (amount в рублях, text краткое описание покупки или источника,
 category и subcategory строго из справочника: расходы ${JSON.stringify(financeCatalog.expense)}, доходы ${JSON.stringify(financeCatalog.income)}),
+crypto_income (amount число монет, asset USDT/BTC/ETH/BNB/TRX, wallet bybit или имя кошелька),
+crypto_transfer (asset, amount, from, to), crypto_trade (spend USDT, asset купленной монеты, wallet),
+crypto_address (wallet, address только публичный адрес), crypto_sync.
+Доллары и USDT для крипты считай как USDT. Перевод между своими счетами — не доход и не расход.
 drink (amount число, text напиток с единицей, например «пиво, бутылки», cost — общая стоимость в рублях только если названа,
 addExpense=true только если явно сказано записать расход; не дублируй этот расход в expense),
 smoke (amount число, product строго neo для стиков или cigarette для сигарет, разделяй на разные записи),

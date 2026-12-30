@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { authorized } from '../api.js'
 import { dayKey, openStore } from '../store.js'
-import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, sortFinance, classifyMoney } from '../shared.js'
+import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, sortFinance, classifyMoney, defaultAccounts, accountTotal, accountGroups, parseCrypto, applyCrypto, fromUnits } from '../shared.js'
 import { createBot, describe } from '../bot.js'
 import { createCoach } from '../ai.js'
 
@@ -58,6 +58,38 @@ test('Финансы: журнал, категории, период и сорт
   assert.equal(classifyMoney({kind:'income',amount:1,text:'возврат долга'}).subcategory,'Возврат')
   assert.equal(sortFinance(current,'amountDesc')[0].amount,100000)
   assert.equal(sortFinance(current,'dateAsc')[0].date,'2026-12-02')
+})
+test('Счета: общий баланс, карта с накоплениями и сохранение',t=>{
+  const db = fixture(t)
+  const start = defaultAccounts()
+  assert.equal(accountTotal(start),0)
+  assert.deepEqual(accountGroups(start).map(group=>[group.name,group.children.map(child=>child.name)]),[
+    ['Наличка',[]],['Банковская карта',['Накопительный счёт']]
+  ])
+  const items = start.items.map(item => item.id==='cash'?{...item,balance:1500000}:
+    item.id==='card'?{...item,balance:13500000}:item.id==='savings'?{...item,balance:40000000}:item)
+  db.save({type:'accounts',date,value:{items},version:0})
+  const saved = db.snapshot(date).accounts
+  assert.equal(saved.version,1)
+  assert.equal(accountTotal(saved.value),55000000)
+  assert.equal(accountGroups(saved.value).find(group=>group.id==='card').total,53500000)
+})
+test('Крипта: фразы бота, перевод, покупка и точность монет',t=>{
+  const db = fixture(t)
+  assert.deepEqual(parseCrypto('получил оплату 300 долларов на байбит').map(row=>row.kind),['crypto_income'])
+  assert.equal(parseCrypto('перевел 300 долларов с байбита на траствалет кошелёк копилка')[0].to,'копилка')
+  assert.deepEqual(parseCrypto('купил биткоина на 100$ на байбите и перевел их на траствалет кошелек копилка').map(row=>row.kind),['crypto_trade','crypto_transfer'])
+  assert.equal(fromUnits(1234567n,'USDT'),'1.234567')
+  let accounts = defaultAccounts()
+  accounts.rates = {USD:80, USDT:80, BTC:4000000, ETH:0, BNB:0, TRX:0, updated:'2026-12-30'}
+  accounts = applyCrypto(accounts, {kind:'crypto_income', asset:'USDT', amount:'300.123456', wallet:'bybit'}).accounts
+  assert.equal(accounts.wallets.find(wallet=>wallet.id==='bybit').coins[0].amount,'300.123456')
+  accounts = applyCrypto(accounts, {kind:'crypto_transfer', asset:'USDT', amount:'300.123456', from:'bybit', to:'копилка'}).accounts
+  assert.equal(accounts.wallets.find(wallet=>wallet.name==='Копилка' || wallet.name==='копилка').coins[0].amount,'300.123456')
+  db.save({type:'accounts',date,value:accounts,version:0})
+  db.resolve(db.draft(date, parseCrypto('получил оплату 10 usdt на байбит')[0]), true)
+  assert.equal(db.get('accounts').value.wallets.find(wallet=>wallet.id==='bybit').coins.find(coin=>coin.asset==='USDT').amount,'10')
+  assert.equal(db.get('day',date).value.money[0].amount,80000)
 })
 test('Старые денежные записи получают категорию при чтении',t=>{
   const db = fixture(t)

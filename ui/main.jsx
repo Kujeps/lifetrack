@@ -8,14 +8,14 @@ import './style.css'
 import Landscape from './Landscape'
 import Finance from './Finance'
 import {HealthCards, HealthForm, HealthSettings, HealthStats, Nutrition, SleepCard, healthFields, healthTitles, readSettings} from './Health'
-import {classifyMoney,drinkExpenses,expenses,financeCatalog,habitCounts,products} from '../shared.js'
+import {accountGroups,accountTotal,classifyMoney,defaultAccounts,drinkExpenses,expenses,financeCatalog,formatCoin,habitCounts,normalizeAccounts,products,walletGroups} from '../shared.js'
 import {activities, atNoon, monday, shift, range, total, summary, prompts, mealKeys, mealLabels, mealsFor, mealFields, stepMeals} from '../shared.js'
 
 const tg = window.Telegram?.WebApp
 tg?.ready()
 tg?.expand()
 const tabs = [['Дневник',BookOpen],['Цели',Target],['Финансы',Wallet],['Статистика',ChartNoAxesColumn],['AI-коуч',Sparkles]]
-const types = {money:'Финансы',smoking:'Курение',drinks:'Алкоголь',goals:'Цель недели',foodNote:'Питание',activities:'Тренировки',
+const types = {money:'Финансы',accounts:'Счета',smoking:'Курение',drinks:'Алкоголь',goals:'Цель недели',foodNote:'Питание',activities:'Тренировки',
   notes:'Заметки',hours:'Работа',calendar:'Выбрать дату',settings:'Настройки',...healthTitles}
 const short = date => atNoon(date).toLocaleDateString('ru',{day:'numeric',month:'short'}).replace('.','')
 const rub = n => `${(n/100).toLocaleString('ru')} ₽`
@@ -128,6 +128,9 @@ function Diary({state,save,open,busy,estimate,navigate}) {
       <section className="wide card finances">
         <div className="row spread"><button className="row" onClick={()=>navigate(2)}><Icon icon={Wallet} color="green"/><h3>Финансы</h3></button>
           <button className="link row" onClick={()=>open('money')}><Plus size={17}/>Добавить</button></div>
+        <button className="row spread wealthLine" onClick={()=>navigate(2)}>
+          <span>Общий баланс</span><strong>{rub(accountTotal(state.accounts.value))}</strong>
+        </button>
         <div className="amounts">{['income','expense'].map((k,i)=><button key={k} onClick={()=>navigate(2)}>
           <span className="row">{i?<ArrowUpRight className="red"/>:<ArrowDownRight className="teal"/>}{i?'Расход':'Доход'}</span>
           <strong>{rub(i?expenses(day):total(day.money,k))}</strong></button>)}</div>
@@ -277,6 +280,10 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
   const costCents = cost==='' ? null : Math.round(Number(cost)*100)
   const possibleDuplicate = day.money.some(e=>e.kind==='expense' && e.amount===costCents)
   const [settings,setSettings] = useState(state.settings.value)
+  const [accounts,setAccounts] = useState(()=>{
+    const data = normalizeAccounts(state.accounts?.value || defaultAccounts())
+    return {...data, items:data.items.map(item=>({...item,balance:item.balance/100}))}
+  })
   const money = key==='money', drinks = key==='drinks', smoke = key==='smoking'
   const list = day[key]
   const dialog = useRef()
@@ -300,6 +307,12 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
     }
     if(key==='calendar') return go(date)
     if(key==='settings') return save('settings',readSettings(settings,form))
+    if(key==='accounts') return save('accounts',normalizeAccounts({
+      ...accounts,
+      items:accounts.items.map(item=>({...item, name:item.name.trim(), balance:Math.round(Number(item.balance||0)*100)})),
+      wallets:accounts.wallets.map(wallet=>({...wallet, name:wallet.name.trim(), address:(wallet.address||'').trim(),
+        coins:(wallet.coins||[]).map(coin=>({asset:coin.asset, amount:formatCoin(coin.amount||0)}))}))
+    }))
     if(key==='goals') {
       const goals = state.goals.value.slice()
       goals[index??goals.length] = {text,done:goals[index]?.done||false}
@@ -321,7 +334,47 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
       {warning}
       {key in healthTitles ? <HealthForm field={key} day={day}/> :
         key==='calendar' ? <label>Дата<input type="date" name="date" defaultValue={state.date} min="1900-01-01" max={state.today} required/></label> :
-        key==='settings' ? <>
+        key==='accounts' ? <>
+          <p>Рубли впиши как есть. Крипту держи в монетах: USDT, BTC и другие. Для автосверки укажи только публичный адрес, без сид-фразы.</p>
+          {accountGroups(accounts).map(group=><div className="accountEdit" key={group.id}>
+            <label>{group.id==='card'?'На карте, ₽':`${group.name}, ₽`}
+              <input type="number" step="0.01" inputMode="decimal" value={group.balance}
+                onChange={e=>setAccounts({...accounts,items:accounts.items.map(item=>item.id===group.id?{...item,balance:e.target.value}:item)})}/>
+            </label>
+            {group.children.map(child=><div className="accountChild" key={child.id}>
+              <label>{child.name}, ₽
+                <input type="number" step="0.01" inputMode="decimal" value={child.balance}
+                  onChange={e=>setAccounts({...accounts,items:accounts.items.map(item=>item.id===child.id?{...item,balance:e.target.value}:item)})}/>
+              </label>
+              <label>Название счёта
+                <input value={child.name} maxLength={40} onChange={e=>setAccounts({...accounts,items:accounts.items.map(item=>item.id===child.id?{...item,name:e.target.value}:item)})}/>
+              </label>
+            </div>)}
+            {group.id==='card'&&<button type="button" className="link" onClick={()=>setAccounts({...accounts,items:[...accounts.items,{id:`save-${Date.now()}`,name:'Накопительный счёт',balance:0,parent:'card'}]})}>Добавить накопительный счёт</button>}
+          </div>)}
+          {walletGroups(accounts).map(group=><div className="accountEdit" key={group.id}>
+            <b>{group.name}</b>
+            {(group.coins||[]).map(coin=><label key={coin.asset}>{coin.asset}
+              <input inputMode="decimal" value={coin.amount} onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===group.id?{...wallet,coins:wallet.coins.map(row=>row.asset===coin.asset?{...row,amount:e.target.value}:row)}:wallet)})}/>
+            </label>)}
+            <label>Публичный адрес
+              <input value={group.address||''} maxLength={80} placeholder="BTC, TRON или 0x" onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===group.id?{...wallet,address:e.target.value}:wallet)})}/>
+            </label>
+            {group.children.map(child=><div className="accountChild" key={child.id}>
+              <label>Название кошелька
+                <input value={child.name} maxLength={40} onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===child.id?{...wallet,name:e.target.value}:wallet)})}/>
+              </label>
+              {(child.coins||[]).map(coin=><label key={coin.asset}>{coin.asset}
+                <input inputMode="decimal" value={coin.amount} onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===child.id?{...wallet,coins:wallet.coins.map(row=>row.asset===coin.asset?{...row,amount:e.target.value}:row)}:wallet)})}/>
+              </label>)}
+              <label>Публичный адрес
+                <input value={child.address||''} maxLength={80} placeholder="BTC, TRON или 0x" onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===child.id?{...wallet,address:e.target.value}:wallet)})}/>
+              </label>
+            </div>)}
+            {group.id==='trust'&&<button type="button" className="link" onClick={()=>setAccounts({...accounts,wallets:[...accounts.wallets,{id:`w-${Date.now()}`,name:'Копилка',parent:'trust',coins:[{asset:'USDT',amount:'0'}],address:''}]})}>Добавить кошелёк Trust</button>}
+            {group.id==='bybit'&&<p>Баланс Bybit лучше вести командами бота: адрес пополнения не равен биржевому счёту.</p>}
+          </div>)}
+        </> : key==='settings' ? <>
           {!state.demo&&<IPhoneSetup/>}
           <label className="row spread"><Bell size={20}/>Напоминать в Telegram<input type="checkbox" checked={settings.enabled} onChange={e=>setSettings({...settings,enabled:e.target.checked})}/></label>
           <label>Время · {state.zone}<input type="time" name="time" required defaultValue={settings.time}/></label>
@@ -434,6 +487,7 @@ function App() {
   const common = {state,busy,navigate,go,open:(key,index=null,kind)=>{setError('');setModal({key,index,kind})},
     save:(type,value)=>run('save',{type,value,version:state[type].version}),
     estimate:()=>run('nutrition',{version:state.day.version}),
+    syncCrypto:()=>run('crypto'),
     ask:question=>{navigate(4);return run('ask',{question})},
     openOn:async (date,key,index=null,kind=null)=>{
       if(date && date!==stateRef.current?.date && !await go(date)) return

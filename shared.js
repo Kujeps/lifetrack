@@ -11,6 +11,207 @@ export const defaultSettings = () => ({
   enabled:true, time:'21:30', weekly:true, waterGoal:2000,
   neoPrice:null, neoSize:20, cigarettePrice:null, cigaretteSize:20
 })
+export const coinInfo = {
+  USDT: {decimals: 6, name: 'USDT'}, USD: {decimals: 6, name: 'USDT'},
+  BTC: {decimals: 8, name: 'BTC'}, ETH: {decimals: 18, name: 'ETH'},
+  BNB: {decimals: 18, name: 'BNB'}, TRX: {decimals: 6, name: 'TRX'}
+}
+export const defaultAccounts = () => ({
+  items: [
+    {id:'cash', name:'Наличка', balance:0},
+    {id:'card', name:'Банковская карта', balance:0},
+    {id:'savings', name:'Накопительный счёт', balance:0, parent:'card'}
+  ],
+  wallets: [
+    {id:'bybit', name:'Bybit', coins:[{asset:'USDT', amount:'0'}, {asset:'BTC', amount:'0'}], address:''},
+    {id:'trust', name:'Trust Wallet', coins:[{asset:'USDT', amount:'0'}, {asset:'BTC', amount:'0'}], address:''}
+  ],
+  rates: {USD:0, USDT:0, BTC:0, ETH:0, BNB:0, TRX:0, updated:null}
+})
+const cleanAmount = value => String(value ?? '0').trim().replace(',', '.')
+export function coinUnits(amount, asset) {
+  const decimals = coinInfo[asset]?.decimals ?? 8
+  const [whole, frac = ''] = cleanAmount(amount).split('.')
+  if (!/^\d+$/.test(whole) || (frac && !/^\d+$/.test(frac))) throw new Error('Некорректная сумма монеты')
+  return BigInt(whole) * 10n ** BigInt(decimals) + BigInt((frac + '0'.repeat(decimals)).slice(0, decimals) || '0')
+}
+export function fromUnits(units, asset) {
+  const decimals = coinInfo[asset]?.decimals ?? 8
+  const sign = units < 0n ? '-' : ''
+  const value = units < 0n ? -units : units
+  const base = 10n ** BigInt(decimals)
+  const frac = (value % base).toString().padStart(decimals, '0').replace(/0+$/, '')
+  return sign + (value / base).toString() + (frac ? '.' + frac : '')
+}
+export function addCoins(left, right, asset) {
+  return fromUnits(coinUnits(left, asset) + coinUnits(right, asset), asset)
+}
+export function subCoins(left, right, asset) {
+  const next = coinUnits(left, asset) - coinUnits(right, asset)
+  if (next < 0n) throw new Error('Недостаточно монет на счёте')
+  return fromUnits(next, asset)
+}
+export function formatCoin(amount) {
+  const value = cleanAmount(amount)
+  if (!value.includes('.')) return value.replace(/^0+(?=\d)/, '') || '0'
+  return value.replace(/0+$/, '').replace(/\.$/, '') || '0'
+}
+export function coinRate(asset, rates = {}) {
+  if (asset === 'USD') return rates.USDT || rates.USD || 0
+  return rates[asset] || 0
+}
+export function coinsToRub(amount, asset, rates) {
+  return Math.round(Number(cleanAmount(amount)) * coinRate(asset, rates) * 100)
+}
+export function walletTotal(wallet, rates) {
+  return (wallet?.coins || []).reduce((sum, coin) => sum + coinsToRub(coin.amount, coin.asset, rates), 0)
+}
+export function normalizeAccounts(raw = {}) {
+  const base = defaultAccounts()
+  const items = (raw.items?.length ? raw.items : base.items)
+    .filter(item => item.id !== 'crypto' || item.balance)
+    .map(item => ({...item, balance: Number(item.balance) || 0}))
+  for (const item of base.items) if (!items.some(row => row.id === item.id)) items.push({...item})
+  const wallets = (raw.wallets?.length ? raw.wallets : base.wallets).map(wallet => ({
+    id: wallet.id, name: wallet.name, parent: wallet.parent, address: wallet.address || '',
+    coins: (wallet.coins || []).map(coin => ({asset: coin.asset === 'USD' ? 'USDT' : coin.asset, amount: formatCoin(coin.amount)}))
+  }))
+  for (const wallet of base.wallets) if (!wallets.some(row => row.id === wallet.id)) wallets.push({...wallet, coins: wallet.coins.map(coin => ({...coin}))})
+  return {items, wallets, rates: {...base.rates, ...raw.rates}}
+}
+export function accountTotal(accounts) {
+  const data = normalizeAccounts(accounts)
+  return data.items.reduce((sum, item) => sum + (item.balance || 0), 0)
+    + data.wallets.reduce((sum, wallet) => sum + walletTotal(wallet, data.rates), 0)
+}
+export function accountGroups(accounts) {
+  const items = normalizeAccounts(accounts).items
+  return items.filter(item => !item.parent).map(root => {
+    const children = items.filter(item => item.parent === root.id)
+    return {...root, children, total: (root.balance || 0) + children.reduce((sum, item) => sum + (item.balance || 0), 0)}
+  })
+}
+export function walletGroups(accounts) {
+  const wallets = normalizeAccounts(accounts).wallets
+  return wallets.filter(wallet => !wallet.parent).map(root => {
+    const children = wallets.filter(wallet => wallet.parent === root.id)
+    return {...root, children, total: walletTotal(root, accounts.rates) + children.reduce((sum, wallet) => sum + walletTotal(wallet, accounts.rates), 0)}
+  })
+}
+const walletAlias = text => {
+  const value = text.toLowerCase()
+  if (/байбит|bybit/.test(value)) return 'bybit'
+  if (/траст|trust/.test(value)) return 'trust'
+  return null
+}
+export function findWallet(accounts, hint) {
+  const data = normalizeAccounts(accounts)
+  const raw = String(hint || '').trim()
+  const alias = walletAlias(raw)
+  if (alias) return data.wallets.find(wallet => wallet.id === alias)
+  const name = raw.toLowerCase().replace(/ё/g, 'е')
+  return data.wallets.find(wallet => wallet.id === raw || wallet.name.toLowerCase().replace(/ё/g, 'е') === name)
+}
+export function ensureWallet(accounts, hint, parent = 'trust') {
+  const data = normalizeAccounts(accounts)
+  const found = findWallet(data, hint)
+  if (found) return {accounts: data, wallet: found}
+  const name = String(hint || 'Кошелёк').trim() || 'Кошелёк'
+  const wallet = {id: `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, name, parent, coins: [], address: ''}
+  data.wallets.push(wallet)
+  return {accounts: data, wallet}
+}
+function coinOf(wallet, asset) {
+  return wallet.coins.find(coin => coin.asset === asset) || {asset, amount: '0'}
+}
+function setCoin(wallet, asset, amount) {
+  const next = formatCoin(amount)
+  const coins = wallet.coins.map(coin => coin.asset === asset ? {...coin, amount: next} : coin)
+  if (!coins.some(coin => coin.asset === asset) && coinUnits(next, asset) > 0n) coins.push({asset, amount: next})
+  wallet.coins = coins.filter(coin => coinUnits(coin.amount, coin.asset) > 0n || ['USDT','BTC'].includes(coin.asset))
+}
+export function applyCrypto(accounts, op) {
+  let data = normalizeAccounts(accounts)
+  const touch = hint => {
+    const next = ensureWallet(data, hint, walletAlias(hint) ? undefined : 'trust')
+    data = next.accounts
+    return data.wallets.find(wallet => wallet.id === next.wallet.id)
+  }
+  if (op.kind === 'crypto_income') {
+    const wallet = touch(op.wallet)
+    setCoin(wallet, op.asset, addCoins(coinOf(wallet, op.asset).amount, op.amount, op.asset))
+    const rub = coinsToRub(op.amount, op.asset, data.rates)
+    return {accounts: data, money: rub ? {kind:'income', amount: rub, text: op.text || `${formatCoin(op.amount)} ${op.asset} · ${wallet.name}`, category:'Работа', subcategory:'Фриланс'} : null}
+  }
+  if (op.kind === 'crypto_trade') {
+    const wallet = touch(op.wallet)
+    const spendAsset = op.spendAsset || 'USDT'
+    setCoin(wallet, spendAsset, subCoins(coinOf(wallet, spendAsset).amount, op.spend, spendAsset))
+    const bought = op.amount || formatCoin(Number(op.spend) * coinRate(spendAsset, data.rates) / (coinRate(op.asset, data.rates) || 1))
+    if (!coinRate(op.asset, data.rates)) throw new Error('Нет курса для покупки. Подождите обновления курса.')
+    setCoin(wallet, op.asset, addCoins(coinOf(wallet, op.asset).amount, bought, op.asset))
+    return {accounts: data, bought}
+  }
+  if (op.kind === 'crypto_transfer') {
+    const fromId = touch(op.from).id
+    const toId = touch(op.to).id
+    const from = data.wallets.find(wallet => wallet.id === fromId)
+    const to = data.wallets.find(wallet => wallet.id === toId)
+    const amount = op.all ? coinOf(from, op.asset).amount : op.amount
+    setCoin(from, op.asset, subCoins(coinOf(from, op.asset).amount, amount, op.asset))
+    setCoin(to, op.asset, addCoins(coinOf(to, op.asset).amount, amount, op.asset))
+    return {accounts: data}
+  }
+  if (op.kind === 'crypto_address') {
+    const wallet = touch(op.wallet)
+    wallet.address = op.address
+    return {accounts: data}
+  }
+  return {accounts: data}
+}
+export function detectChain(address) {
+  const value = String(address || '').trim()
+  if (/^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,62}$/.test(value)) return 'btc'
+  if (/^0x[a-fA-F0-9]{40}$/.test(value)) return 'evm'
+  if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(value)) return 'tron'
+  return null
+}
+export function looksLikeSecret(text) {
+  const value = String(text || '').trim()
+  if (/^(?:[a-z]+\s+){11,23}[a-z]+$/i.test(value)) return true
+  if (/^(0x)?[a-fA-F0-9]{64}$/.test(value)) return true
+  return false
+}
+export function parseCrypto(text) {
+  const raw = String(text || '').trim()
+  if (!raw || looksLikeSecret(raw)) return looksLikeSecret(raw) ? [{kind:'crypto_secret'}] : []
+  const hay = raw.toLowerCase().replace(/ё/g, 'е')
+  const address = raw.match(/\b((?:bc1|[13])[a-zA-HJ-NP-Z0-9]{25,62}|0x[a-fA-F0-9]{40}|T[1-9A-HJ-NP-Za-km-z]{33})\b/)
+  if (address && /(адрес|привяз|кошел)/.test(hay)) {
+    const named = hay.match(/кошел[её]к[а-я]*\s+([a-zа-я0-9-]+)/) || hay.match(/(байбит|bybit|траст[а-я]*|копилк[а-я]*)/)
+    return [{kind:'crypto_address', wallet: named?.[1] || 'trust', address: address[1]}]
+  }
+  if (/(проверь|сверь|обнови).{0,20}крипт/.test(hay) || hay === 'проверь крипту') return [{kind:'crypto_sync'}]
+  const amount = hay.match(/(\d+(?:[.,]\d+)?)\s*(\$|usd|usdt|юсдт|доллар)/)
+  const walletHint = hay.match(/кошел[её]к[а-я]*\s+([a-zа-я0-9-]+)/)?.[1]
+  const onBybit = /байбит|bybit/.test(hay)
+  const onTrust = /траст|trust/.test(hay)
+  const entries = []
+  if (/(купил|покуп)/.test(hay) && /(биткоин|btc)/.test(hay) && amount) {
+    entries.push({kind:'crypto_trade', wallet: onBybit || !onTrust ? 'bybit' : 'trust', spend: amount[1].replace(',', '.'), spendAsset:'USDT', asset:'BTC', text: raw})
+    if (/(перевел|перевёл|отправ)/.test(hay)) entries.push({kind:'crypto_transfer', asset:'BTC', from: onBybit || !onTrust ? 'bybit' : 'trust', to: walletHint || (onTrust ? 'trust' : 'копилка'), all:true, text: raw})
+    return entries
+  }
+  if (/(перевел|перевёл|отправ)/.test(hay) && amount) {
+    const from = /с байбит|с bybit/.test(hay) || onBybit && !/на байбит|на bybit/.test(hay) ? 'bybit' : onTrust ? 'trust' : 'bybit'
+    const to = walletHint || (onTrust ? 'trust' : onBybit && /на байбит|на bybit/.test(hay) ? 'bybit' : 'trust')
+    return [{kind:'crypto_transfer', asset:'USDT', amount: amount[1].replace(',', '.'), from, to, text: raw}]
+  }
+  if (/(получ|оплат|пришл|зачисл)/.test(hay) && amount) {
+    return [{kind:'crypto_income', asset:'USDT', amount: amount[1].replace(',', '.'), wallet: onTrust ? (walletHint || 'trust') : 'bybit', text: raw}]
+  }
+  return []
+}
 export function sleepMinutes({bedtime,wake}) {
   if (!bedtime || !wake || bedtime===wake) return null
   const mins = t=>Number(t.slice(0,2))*60+Number(t.slice(3))

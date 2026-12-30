@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react'
 import {ArrowDownRight, ArrowUpRight, Plus, Search, Wallet} from 'lucide-react'
-import {financeBounds, financeRows, financeSeries, financeTotals, financeTree, ledger, sortFinance} from '../shared.js'
+import {accountGroups, accountTotal, financeBounds, financeRows, financeSeries, financeTotals, financeTree, formatCoin, ledger, sortFinance, walletGroups, walletTotal} from '../shared.js'
 
 const rub = n => `${(n / 100).toLocaleString('ru')} ₽`
 const periods = [['week', 'Неделя'], ['month', 'Месяц'], ['year', 'Год'], ['all', 'Всё']]
@@ -30,7 +30,7 @@ function Bars({points, bucket}) {
   </div>
 }
 
-export default function Finance({state, openOn, busy}) {
+export default function Finance({state, openOn, open, busy, syncCrypto}) {
   const [period, setPeriod] = useState('month')
   const [kind, setKind] = useState('all')
   const [sort, setSort] = useState('dateDesc')
@@ -56,17 +56,47 @@ export default function Finance({state, openOn, busy}) {
   }), sort)
   const delta = (now, before) => bounds.prevStart ? now - before : null
   const signed = n => n == null ? 'без сравнения' : `${n > 0 ? '+' : ''}${rub(n)} к прошлому периоду`
+  const wealth = accountTotal(state.accounts?.value)
+  const wallets = accountGroups(state.accounts?.value)
+  const crypto = walletGroups(state.accounts?.value)
+  const rates = state.accounts?.value?.rates || {}
 
   return <div className="stack financePage">
     <div className="row spread">
       <h2>Финансы</h2>
       <button className="link" disabled={busy} onClick={() => openOn(state.today, 'money')}><Plus size={17}/>Добавить</button>
     </div>
+    <section className="card financeWealth">
+      <div className="row spread">
+        <span className="row"><Wallet size={18}/>Общий баланс</span>
+        <div className="row">
+          <button className="link" disabled={busy} onClick={() => syncCrypto?.()}>Сверить</button>
+          <button className="link" disabled={busy} onClick={() => open('accounts')}>Обновить</button>
+        </div>
+      </div>
+      <strong className={wealth < 0 ? 'red' : 'teal'}>{rub(wealth)}</strong>
+      {wallets.map(group => <div className="wealthGroup" key={group.id}>
+        <div className="row spread"><span>{group.name}</span><b>{rub(group.total)}</b></div>
+        {group.children.length > 0 && <>
+          <div className="row spread wealthChild"><span>На карте</span><small>{rub(group.balance)}</small></div>
+          {group.children.map(child => <div className="row spread wealthChild" key={child.id}><span>{child.name}</span><small>{rub(child.balance)}</small></div>)}
+        </>}
+      </div>)}
+      {crypto.map(group => <div className="wealthGroup" key={group.id}>
+        <div className="row spread"><span>{group.name}</span><b>{rub(group.total)}</b></div>
+        {(group.coins || []).map(coin => <div className="row spread wealthChild" key={coin.asset}><span>{formatCoin(coin.amount)} {coin.asset}</span><small>{rub(walletTotal({coins:[coin]}, rates))}</small></div>)}
+        {group.children.map(child => <div key={child.id}>
+          <div className="row spread wealthChild"><span>{child.name}</span><small>{rub(walletTotal(child, rates))}</small></div>
+          {(child.coins || []).map(coin => <div className="row spread wealthChild" key={coin.asset}><span>{formatCoin(coin.amount)} {coin.asset}</span><small>{rub(walletTotal({coins:[coin]}, rates))}</small></div>)}
+        </div>)}
+      </div>)}
+      <p>{rates.USDT ? `1 USDT = ${rates.USDT.toLocaleString('ru')} ₽. ` : 'Курс подтянется при открытии. '}Монеты хранятся с точностью после запятой. Адреса — только публичные.</p>
+    </section>
     <div className="choice financePeriods">{periods.map(([id, label]) =>
       <button key={id} aria-pressed={period === id} onClick={() => {setPeriod(id); setCategory(''); setSubcategory('')}}>{label}</button>)}</div>
     <section className="card financeHero">
       <div className="row spread"><span className="row"><Wallet size={18}/>{short(bounds.start)} — {short(bounds.end)}</span>
-        <b className={totals.balance < 0 ? 'red' : 'teal'}>{rub(totals.balance)}</b></div>
+        <b className={totals.balance < 0 ? 'red' : 'teal'}>за период {rub(totals.balance)}</b></div>
       <div className="financeTotals">
         <div><span className="row"><ArrowDownRight className="teal" size={16}/>Доход</span><strong className="teal">{rub(totals.income)}</strong>
           <small>{signed(delta(totals.income, prev.income))}</small></div>

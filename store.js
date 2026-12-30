@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { blankDay, classifyMoney, defaultSettings, expenses, habitCounts, localDate, localTime, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, shift, sleepMinutes, total } from './shared.js'
+import { applyCrypto, blankDay, classifyMoney, defaultAccounts, defaultSettings, expenses, habitCounts, localDate, localTime, looksLikeSecret, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, normalizeAccounts, shift, sleepMinutes, total } from './shared.js'
+import { syncAccounts } from './crypto.js'
 
 export class Problem extends Error {
   constructor(message, status = 400) { super(message); this.status = status }
@@ -37,12 +38,44 @@ const schemas = {
   day, goals: z.array(z.object({text: label, done: z.boolean()})).max(5),
   settings: z.object({enabled: z.boolean(), time,weekly:z.boolean().default(true),waterGoal:z.int().min(100).max(20000).default(2000),
     neoPrice:price.positive().nullable().default(null),neoSize:packSize.default(20),
-    cigarettePrice:price.positive().nullable().default(null),cigaretteSize:packSize.default(20)})
+    cigarettePrice:price.positive().nullable().default(null),cigaretteSize:packSize.default(20)}),
+  accounts: z.object({
+    items: z.array(z.object({
+      id: z.string().trim().min(1).max(40),
+      name: label,
+      balance: z.int().min(-1e11).max(1e11),
+      parent: z.string().trim().min(1).max(40).optional()
+    })).max(40),
+    wallets: z.array(z.object({
+      id: z.string().trim().min(1).max(40),
+      name: label,
+      parent: z.string().trim().min(1).max(40).optional(),
+      address: z.string().trim().max(80).default(''),
+      coins: z.array(z.object({
+        asset: z.enum(['USDT','BTC','ETH','BNB','TRX']),
+        amount: z.string().regex(/^\d+(\.\d+)?$/)
+      })).max(12).default([])
+    })).max(40).default([]),
+    rates: z.object({
+      USD: z.number().nonnegative().default(0), USDT: z.number().nonnegative().default(0),
+      BTC: z.number().nonnegative().default(0), ETH: z.number().nonnegative().default(0),
+      BNB: z.number().nonnegative().default(0), TRX: z.number().nonnegative().default(0),
+      updated: z.string().nullable().default(null)
+    }).default({USD:0,USDT:0,BTC:0,ETH:0,BNB:0,TRX:0,updated:null})
+  }).refine(value => {
+    const ids = new Set(value.items.map(item => item.id))
+    const wallets = new Set(value.wallets.map(item => item.id))
+    return ids.size === value.items.length && wallets.size === value.wallets.length
+      && value.items.every(item => !item.parent || ids.has(item.parent) && item.parent !== item.id)
+      && value.wallets.every(item => !item.parent || wallets.has(item.parent) && item.parent !== item.id)
+      && value.wallets.every(item => !item.address || !looksLikeSecret(item.address))
+  })
 }
-const defaults = { day: blankDay, goals: () => [], settings: defaultSettings }
+const defaults = { day: blankDay, goals: () => [], settings: defaultSettings, accounts: defaultAccounts }
 export const edit = z.object({
-  date: dayKey, type: z.enum(['day','goals','settings']), version: z.int().nonnegative(), value: z.unknown()
+  date: dayKey, type: z.enum(['day','goals','settings','accounts']), version: z.int().nonnegative(), value: z.unknown()
 })
+const coinAmount = z.union([z.number().positive(), z.string().regex(/^\d+([.,]\d+)?$/)]).transform(value => String(value).replace(',', '.'))
 export const action = z.discriminatedUnion('kind', [
   money, drink.extend({kind: z.literal('drink')}), smoke.extend({kind: z.literal('smoke')}),
   z.object({kind:z.literal('water'),amount:water.positive()}),
@@ -50,7 +83,12 @@ export const action = z.discriminatedUnion('kind', [
   z.object({kind:z.enum(['mood','energy','stress','sleepQuality']),amount:rating}),
   z.object({kind:z.enum(['bedtime','wake']),time}),
   z.object({kind:z.enum([...mealKeys,'snacks']),text:label}),
-  z.object({kind: z.enum(['goal','note','warmup','workout']), text: label})
+  z.object({kind: z.enum(['goal','note','warmup','workout']), text: label}),
+  z.object({kind:z.literal('crypto_income'), asset:z.enum(['USDT','BTC','ETH','BNB','TRX']), amount:coinAmount, wallet:label, text:z.string().max(200).optional()}),
+  z.object({kind:z.literal('crypto_transfer'), asset:z.enum(['USDT','BTC','ETH','BNB','TRX']), amount:coinAmount.optional(), from:label, to:label, all:z.boolean().optional(), text:z.string().max(200).optional()}),
+  z.object({kind:z.literal('crypto_trade'), asset:z.enum(['USDT','BTC','ETH','BNB','TRX']), spend:coinAmount, spendAsset:z.enum(['USDT','BTC','ETH','BNB','TRX']).default('USDT'), wallet:label, amount:coinAmount.optional(), text:z.string().max(200).optional()}),
+  z.object({kind:z.literal('crypto_address'), wallet:label, address:z.string().trim().min(20).max(80)}),
+  z.object({kind:z.literal('crypto_sync')})
 ])
 
 export function openStore(path) {
@@ -62,17 +100,17 @@ export function openStore(path) {
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);`)
   const meta = key => db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value
   const setMeta = (key, value) => db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(key,String(value))
-  const key = (type, date) => type === 'settings' ? '' : type === 'goals' ? monday(date) : date
+  const key = (type, date) => type === 'settings' || type === 'accounts' ? '' : type === 'goals' ? monday(date) : date
   function get(type, date) {
     const row = db.prepare('SELECT * FROM records WHERE type=? AND date=?').get(type, key(type,date))
     if (!row) return {value:defaults[type](),version:0}
     const value = JSON.parse(row.value)
-    const merged = type==='goals'?value:{...defaults[type](),...value}
+    const merged = type==='goals' ? value : type==='accounts' ? normalizeAccounts(value) : {...defaults[type](),...value}
     if (type==='day' && Array.isArray(merged.money)) merged.money = merged.money.map(classifyMoney)
     return {value:merged,version:row.version}
   }
   function save({type, date, value, version}, estimate) {
-    const data = schemas[type].parse(value)
+    const data = schemas[type].parse(type==='accounts' ? normalizeAccounts(value) : value)
     const old = get(type,date)
     if (old.version !== version) throw new Problem('Данные уже изменились. Обновите экран и повторите ввод.',409)
     if (type==='day') {
@@ -96,7 +134,7 @@ export function openStore(path) {
     const end = shift(monday(date),6)
     return {
       today: localDate(), date, time: localTime(), zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      day: get('day',date), goals: get('goals',date), settings: get('settings'),
+      day: get('day',date), goals: get('goals',date), settings: get('settings'), accounts: get('accounts'),
       days: records('day','0000-01-01','9999-12-31'), weeks: records('goals',monday(start),end), history: history(30)
     }
   }
@@ -122,6 +160,19 @@ export function openStore(path) {
         throw new Problem('Запись уже обработана.')
       for (const entry of entries) {
         const a = action.parse(entry)
+        if (a.kind.startsWith('crypto_')) {
+          const current = get('accounts')
+          let applied
+          try { applied = applyCrypto(current.value, a) }
+          catch (e) { throw new Problem(e.message) }
+          save({type:'accounts', date, value: applied.accounts, version: current.version})
+          if (applied.money) {
+            const day = get('day', date)
+            day.value.money.push(classifyMoney(applied.money))
+            save({type:'day', date, value: day.value, version: day.version})
+          }
+          continue
+        }
         const type = a.kind === 'goal' ? 'goals' : 'day'
         const {value, version} = get(type,date)
         switch (a.kind) {
@@ -176,7 +227,20 @@ export function openStore(path) {
     const cell = s => `"${/^\s*[+=@-]/.test(s) ? "'" : ''}${String(s??'').replaceAll('"','""')}"`
     return '\ufeff'+rows.map(row=>row.map(cell).join(';')).join('\r\n')
   }
-  return {get,save,snapshot,records,history,draft,getDraft,resolve,applyEntries,csv,meta,setMeta,
+  async function refreshMarket({addresses = true, force = false} = {}) {
+    const current = get('accounts')
+    const age = current.value.rates?.updated ? Date.now() - Date.parse(current.value.rates.updated) : Infinity
+    const watched = current.value.wallets.some(wallet => wallet.address)
+    const syncAge = Number(meta('cryptoSync') || 0)
+    const needRates = force || age > 30 * 60 * 1000
+    const needAddresses = addresses && watched && (force || Date.now() - syncAge > 10 * 60 * 1000)
+    if (!needRates && !needAddresses) return current
+    const next = await syncAccounts(current.value, {rates: needRates, addresses: needAddresses})
+    if (JSON.stringify(next) !== JSON.stringify(current.value)) save({type:'accounts', date: localDate(), value: next, version: current.version})
+    if (needAddresses) setMeta('cryptoSync', Date.now())
+    return get('accounts')
+  }
+  return {get,save,snapshot,records,history,draft,getDraft,resolve,applyEntries,refreshMarket,csv,meta,setMeta,
     log: (date,q,a) => db.prepare('INSERT INTO chat(date,question,answer) VALUES(?,?,?)').run(date,q,a),
     close: () => db.close()}
 }
