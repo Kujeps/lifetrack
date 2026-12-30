@@ -114,6 +114,17 @@ test('Крипта: фразы бота, перевод, покупка и то�
   accounts = applyCrypto(accounts, {kind:'crypto_trade', asset:'BTC', spend:'100', amount:'0.0019', wallet:'bybit'}).accounts
   assert.equal(accounts.wallets.find(wallet=>wallet.id==='bybit').coins.find(coin=>coin.asset==='BTC').amount,'0.0019')
 })
+test('Криптосчета сверяются сами, пока интервал не вышел сеть не нужна',async t=>{
+  const db = fixture(t)
+  const accounts = defaultAccounts()
+  accounts.rates = {USD:80, USDT:80, BTC:4000000, ETH:0, BNB:0, TRX:0, BYBIT_BTC:0, BYBIT_ETH:0, BYBIT_BNB:0, BYBIT_TRX:0, updated:new Date().toISOString()}
+  db.save({type:'accounts',date,value:accounts,version:0})
+  db.setMeta('cryptoSync', Date.now())
+  const before = db.snapshot(date)
+  const after = await db.refreshMarket()
+  assert.equal(after.version, before.accounts.version)
+  assert.equal(before.cryptoSynced > 0, true)
+})
 test('Старые денежные записи получают категорию при чтении',t=>{
   const db = fixture(t)
   db.save({type:'day',date,value:{...db.get('day',date).value,money:[{kind:'expense',amount:32000,text:'такси'}]},version:0})

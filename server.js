@@ -23,6 +23,9 @@ const coach = createCoach(store,config)
 const app = {store,coach,config,demo}
 const server = createServer(handler(app))
 server.listen(port,'127.0.0.1',()=>console.log(demo ? 'Демо: '+address : 'Mini App: '+address))
+const syncCrypto = () => store.refreshMarket().catch(()=>console.warn('Не удалось сверить криптосчета'))
+syncCrypto()
+setInterval(syncCrypto, 10 * 60 * 1000)
 
 let child
 process.on('exit',()=>child?.kill())

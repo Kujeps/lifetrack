@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { applyCrypto, blankDay, classifyMoney, defaultAccounts, defaultSettings, expenses, habitCounts, localDate, localTime, looksLikeSecret, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, normalizeAccounts, shift, sleepMinutes, total } from './shared.js'
+import { applyCrypto, blankDay, classifyMoney, defaultAccounts, defaultSettings, expenses, habitCounts, localDate, localTime, looksLikeSecret, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, normalizeAccounts, shift, sleepMinutes, total, walletAddresses } from './shared.js'
 import { syncAccounts } from './crypto.js'
 
 export class Problem extends Error {
@@ -145,6 +145,7 @@ export function openStore(path) {
     return {
       today: localDate(), date, time: localTime(), zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       day: get('day',date), goals: get('goals',date), settings: get('settings'), accounts: get('accounts'),
+      cryptoSynced: Number(meta('cryptoSync') || 0) || null,
       days: records('day','0000-01-01','9999-12-31'), weeks: records('goals',monday(start),end), history: history(30)
     }
   }
@@ -237,10 +238,11 @@ export function openStore(path) {
     const cell = s => `"${/^\s*[+=@-]/.test(s) ? "'" : ''}${String(s??'').replaceAll('"','""')}"`
     return '\ufeff'+rows.map(row=>row.map(cell).join(';')).join('\r\n')
   }
-  async function refreshMarket({addresses = true, force = false} = {}) {
+  let marketQueue = Promise.resolve()
+  async function refreshMarketNow({addresses = true, force = false} = {}) {
     const current = get('accounts')
     const age = current.value.rates?.updated ? Date.now() - Date.parse(current.value.rates.updated) : Infinity
-    const watched = current.value.wallets.some(wallet => wallet.address)
+    const watched = current.value.wallets.some(wallet => walletAddresses(wallet).length)
     const syncAge = Number(meta('cryptoSync') || 0)
     const needRates = force || age > 30 * 60 * 1000
     const needAddresses = addresses && watched && (force || Date.now() - syncAge > 10 * 60 * 1000)
@@ -249,6 +251,11 @@ export function openStore(path) {
     if (JSON.stringify(next) !== JSON.stringify(current.value)) save({type:'accounts', date: localDate(), value: next, version: current.version})
     if (needAddresses) setMeta('cryptoSync', Date.now())
     return get('accounts')
+  }
+  function refreshMarket(options) {
+    const next = marketQueue.then(() => refreshMarketNow(options), () => refreshMarketNow(options))
+    marketQueue = next.catch(() => {})
+    return next
   }
   return {get,save,snapshot,records,history,draft,getDraft,resolve,applyEntries,refreshMarket,csv,meta,setMeta,
     log: (date,q,a) => db.prepare('INSERT INTO chat(date,question,answer) VALUES(?,?,?)').run(date,q,a),

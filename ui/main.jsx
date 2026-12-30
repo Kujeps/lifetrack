@@ -505,6 +505,14 @@ function App() {
     } finally { lock.current=false; setBusy(false) }
   }
   const go = date=>run('state',{date})
+  async function pull() {
+    if(lock.current || !stateRef.current) return
+    try {
+      const result = await api('state',{date:stateRef.current.date})
+      setState(result)
+      stateRef.current = result
+    } catch {}
+  }
   useEffect(()=>{go()},[])
   useEffect(()=>{stateRef.current = state},[state])
   useEffect(()=>{
@@ -512,6 +520,11 @@ function App() {
     document.addEventListener('visibilitychange',refresh)
     return ()=>document.removeEventListener('visibilitychange',refresh)
   },[state,modal])
+  useEffect(()=>{
+    const tick = ()=>{if(!document.hidden) pull()}
+    const id = setInterval(tick, 120000)
+    return ()=>clearInterval(id)
+  },[])
   if(!state) return <div className="start stack"><Sunrise size={54}/><h2>Жизнь</h2>{error?<><p>{error}</p><button className="link" onClick={()=>go()}>Повторить</button></>:'Загружаю дневник…'}</div>
   function navigate(i) {setTab(i);setError('');window.scrollTo(0,0)}
   const common = {state,busy,navigate,go,open:(key,index=null,kind)=>{setError('');setModal({key,index,kind})},

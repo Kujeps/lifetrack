@@ -97,7 +97,7 @@ export default function Finance({state, openOn, open, busy, syncCrypto}) {
           <strong className={tile.total < 0 ? 'red' : ''}>{rub(tile.total)}</strong>
           {tile.invest?.cost > 0 && <small className={tile.invest.pnl < 0 ? 'red' : 'teal'}>{signedRub(tile.invest.pnl)}</small>}
         </button>)}</div>
-      <p>{rates.USDT ? `1 USDT = ${rates.USDT.toLocaleString('ru')} ₽. ` : 'Курс подтянется при открытии. '}Нажмите на плитку, чтобы увидеть состав счёта.</p>
+      <p>{rates.USDT ? `1 USDT = ${rates.USDT.toLocaleString('ru')} ₽. ` : 'Курс подтянется при открытии. '}Криптосчета с адресом сверяются сами каждые 10 минут.{state.cryptoSynced ? ` Последняя сверка ${new Date(state.cryptoSynced).toLocaleTimeString('ru', {hour:'2-digit', minute:'2-digit'})}.` : ''} Нажмите на плитку, чтобы увидеть состав счёта.</p>
     </section>
     {detail && <div className="accountSheet" onClick={() => setPicked(null)}>
       <div className="card stack" onClick={e => e.stopPropagation()}>

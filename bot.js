@@ -142,7 +142,7 @@ export function createBot(store, coach, config) {
         if(items.length) await send(`Заполни день 🌅 Осталось: ${items.join(', ')}.`,keyboard)
         store.setMeta('reminded',date)
       }
-      if (store.get('accounts').value.wallets.some(wallet => wallet.address))
+      if (store.get('accounts').value.wallets.some(wallet => wallet.address || wallet.addresses?.length))
         await store.refreshMarket().catch(()=>{})
       if (weekly && now.getDay()===0 && localTime(now)>='22:00' && store.meta('weekly')!==date) {
         const hasData = Object.keys(store.records('day',monday(date),date)).length>0
