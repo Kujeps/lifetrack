@@ -42,6 +42,22 @@ function smokeFrom(text) {
   if (!(amount > 0) || amount > 500) return null
   return {kind:'smoke', amount, product: smokeProduct(text) || 'neo'}
 }
+const alcoholDrink = /пиво|пивн|вино|винн|водк|коньяк|виски|вискар|шампан|игрист|ликер|ром\b|джин|текил|абсент|сидр|алког|бухл|стограм|рюмк|вермут|самогон|бренди|мартини/
+const waterDrink = /(^|[^а-я])вод[аыеу]([^а-я]|$)|минерал/
+function alcoholHay(text) {
+  return alcoholDrink.test(foldHabit(text))
+}
+function drinkFix(transcript, value) {
+  const hay = foldHabit(`${transcript} ${value?.text || ''}`)
+  if (alcoholHay(value?.text) || (alcoholHay(transcript) && !/молок|кефир|ряженк|чай|кофе|какао|сок|компот|морс/.test(foldHabit(value?.text))))
+    return value
+  if (waterDrink.test(hay) && !/водк/.test(hay)) {
+    const amount = Math.round(Number(value?.amount))
+    if (amount > 0) return {kind:'water', amount}
+  }
+  const text = [value?.amount ? `${value.amount}` : '', value?.text || transcript].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().slice(0, 200)
+  return {kind:'snacks', text: text || String(transcript || '').trim().slice(0, 200)}
+}
 function sleepFrom(text) {
   const hay = foldHabit(text)
   if (asking(text)) return null
@@ -188,8 +204,9 @@ crypto_income (amount число монет, asset USDT/BTC/ETH/BNB/TRX, wallet 
 crypto_transfer (asset, amount, from, to), crypto_trade (spend USDT или amount монет, asset BTC/ETH/BNB/TRX, wallet),
 crypto_address (wallet, address только публичный адрес), crypto_sync.
 Доллары и USDT для крипты считай как USDT. Перевод между своими счетами — не доход и не расход.
-drink (amount число, text напиток с единицей, например «пиво, бутылки», cost — общая стоимость в рублях только если названа,
-addExpense=true только если явно сказано записать расход; не дублируй этот расход в expense),
+drink только алкоголь: пиво, вино, водка, коньяк и подобное (amount число, text напиток с единицей, например «пиво, бутылки», cost — общая стоимость в рублях только если названа,
+addExpense=true только если явно сказано записать расход; не дублируй этот расход в expense).
+Молоко, кефир, чай, кофе, сок, какао и другие безалкогольные напитки — не drink. Вода — water. Молоко и еда без явного приёма пищи — snacks.
 smoke (amount число, product строго neo для стиков или cigarette для сигарет, разделяй на разные записи).
 «Покурил 1 стик», «выкурил два стика», «1 стик» — smoke с kind smoke, product neo. Для сигарет product cigarette.
 Покупка стиков, Glo, HEETS, IQOS или сигарет — только expense. smoke пиши лишь если человек курил или использовал стик. При покупке не придумывай количество выкуренного.
@@ -251,6 +268,7 @@ warmup — сделанная зарядка, workout — выполненная
       if (host && extra) host.text = [host.text, extra].filter(Boolean).join(', ').slice(0, 200)
       else if (meal && extra) entries.push(mealEntry(meal, extra))
     }
+    entries = entries.map(value => value?.kind === 'drink' ? drinkFix(transcript, value) : value)
     if (!entries.length && meal) entries = [mealEntry(meal, transcript)]
     if (!entries.length && smoked) entries = [{...smoked, time}]
     if (work && !entries.some(value => value?.kind === 'work_start' || value?.kind === 'work_end')) entries = [{...work, time}]
