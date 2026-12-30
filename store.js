@@ -112,7 +112,7 @@ const userIdOf = value => {
 }
 const tableExists = (db, name) => !!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(name)
 const hasColumn = (db, table, column) => db.prepare(`PRAGMA table_info(${table})`).all().some(col => col.name === column)
-const scopedSchema = `CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, created INTEGER NOT NULL, timezone TEXT, ai_day TEXT, ai_count INTEGER NOT NULL DEFAULT 0);
+const scopedSchema = `CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, created INTEGER NOT NULL, timezone TEXT, ai_day TEXT, ai_count INTEGER NOT NULL DEFAULT 0, name TEXT, username TEXT, last_seen INTEGER, ai_limit INTEGER);
     CREATE TABLE IF NOT EXISTS records(user_id TEXT NOT NULL, type TEXT, date TEXT, value TEXT, version INTEGER, PRIMARY KEY(user_id, type, date));
     CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, date TEXT, question TEXT, answer TEXT);
     CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, user_id TEXT NOT NULL, date TEXT, value TEXT, expires INTEGER);
@@ -124,6 +124,15 @@ function ensureUserColumns(db) {
   if (!hasColumn(db, 'users', 'timezone')) db.exec('ALTER TABLE users ADD COLUMN timezone TEXT')
   if (!hasColumn(db, 'users', 'ai_day')) db.exec('ALTER TABLE users ADD COLUMN ai_day TEXT')
   if (!hasColumn(db, 'users', 'ai_count')) db.exec('ALTER TABLE users ADD COLUMN ai_count INTEGER NOT NULL DEFAULT 0')
+  if (!hasColumn(db, 'users', 'name')) db.exec('ALTER TABLE users ADD COLUMN name TEXT')
+  if (!hasColumn(db, 'users', 'username')) db.exec('ALTER TABLE users ADD COLUMN username TEXT')
+  if (!hasColumn(db, 'users', 'last_seen')) db.exec('ALTER TABLE users ADD COLUMN last_seen INTEGER')
+  if (!hasColumn(db, 'users', 'ai_limit')) db.exec('ALTER TABLE users ADD COLUMN ai_limit INTEGER')
+}
+const aiCap = value => {
+  const cap = Math.floor(Number(value))
+  if (!Number.isFinite(cap) || cap < 1 || cap > 1000) throw new Problem('Лимит AI: целое число от 1 до 1000.')
+  return cap
 }
 
 function migrateLegacy(db, ownerId) {
@@ -176,9 +185,70 @@ export function openStore(path, userId) {
     const zone = db.prepare('SELECT timezone FROM users WHERE id=?').get(uid)?.timezone
     if (!validZone(zone)) db.prepare('UPDATE users SET timezone=? WHERE id=?').run(process.env.TZ || 'Europe/Samara', uid)
   }
+  const adminId = userId != null && userId !== '' && userId !== 'demo' ? userIdOf(userId) : null
   const goalTypes = new Set(['goals','monthGoals','yearGoals'])
   const key = (type, date) => type === 'settings' || type === 'accounts' ? '' : type === 'goals' ? monday(date) : type === 'monthGoals' ? date.slice(0,7) : type === 'yearGoals' ? date.slice(0,4) : date
   let marketQueue = Promise.resolve()
+  const adminMeta = key => adminId ? db.prepare('SELECT value FROM meta WHERE user_id=? AND key=?').get(adminId, key)?.value : undefined
+  const setAdminMeta = (key, value) => {
+    if (!adminId) throw new Problem('Администратор не задан.')
+    db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?,?)').run(adminId, key, String(value))
+  }
+  function guestAiLimit(fallback = defaultAiLimit) {
+    const saved = Number(adminMeta('guestAiLimit'))
+    return Math.max(1, Math.floor(saved || Number(fallback) || defaultAiLimit))
+  }
+  function setGuestAiLimit(value) {
+    const cap = aiCap(value)
+    setAdminMeta('guestAiLimit', cap)
+    return cap
+  }
+  function setUserAiLimit(id, value) {
+    const target = userIdOf(id)
+    db.prepare('INSERT OR IGNORE INTO users(id, created) VALUES(?, ?)').run(target, Date.now())
+    if (value == null || value === '') {
+      db.prepare('UPDATE users SET ai_limit=NULL WHERE id=?').run(target)
+      return null
+    }
+    const cap = aiCap(value)
+    db.prepare('UPDATE users SET ai_limit=? WHERE id=?').run(cap, target)
+    return cap
+  }
+  function touch(id, profile = {}) {
+    const target = userIdOf(id)
+    const existed = !!db.prepare('SELECT 1 FROM users WHERE id=?').get(target)
+    db.prepare('INSERT OR IGNORE INTO users(id, created) VALUES(?, ?)').run(target, Date.now())
+    const name = String(profile.name || '').trim().slice(0, 120)
+    const username = String(profile.username || '').trim().replace(/^@/, '').slice(0, 64)
+    db.prepare(`UPDATE users SET
+      name=CASE WHEN ? != '' THEN ? ELSE name END,
+      username=CASE WHEN ? != '' THEN ? ELSE username END,
+      last_seen=? WHERE id=?`).run(name, name, username, username, Date.now(), target)
+    return {created: !existed}
+  }
+  function stats(now = new Date(), fallbackLimit = defaultAiLimit) {
+    const zoneName = adminId ? db.prepare('SELECT timezone FROM users WHERE id=?').get(adminId)?.timezone : null
+    const zone = validZone(zoneName) ? zoneName : (process.env.TZ || 'Europe/Samara')
+    const today = localDate(now, zone)
+    const rows = db.prepare('SELECT id, created, timezone, ai_day, ai_count, name, username, last_seen, ai_limit FROM users ORDER BY created DESC, id DESC').all()
+    const aiToday = rows.reduce((sum, row) => {
+      const rowZone = validZone(row.timezone) ? row.timezone : zone
+      return sum + (row.ai_day === localDate(now, rowZone) ? Number(row.ai_count) || 0 : 0)
+    }, 0)
+    return {
+      users: rows.length,
+      guests: rows.filter(row => row.id !== adminId).length,
+      today: rows.filter(row => localDate(new Date(row.created), zone) === today).length,
+      week: rows.filter(row => now.getTime() - Number(row.created) <= 7 * 86400000).length,
+      zoned: rows.filter(row => validZone(row.timezone)).length,
+      aiToday,
+      guestAiLimit: guestAiLimit(fallbackLimit),
+      recent: rows.slice(0, 12).map(row => ({
+        id: row.id, name: row.name || '', username: row.username || '', created: row.created,
+        timezone: validZone(row.timezone) ? row.timezone : '', aiLimit: row.ai_limit || null, admin: row.id === adminId
+      }))
+    }
+  }
   function forUser(id) {
     const uid = userIdOf(id)
     db.prepare('INSERT OR IGNORE INTO users(id, created) VALUES(?, ?)').run(uid, Date.now())
@@ -193,8 +263,10 @@ export function openStore(path, userId) {
       if (!validZone(tz)) throw new Problem('Выберите часовой пояс.')
       db.prepare('UPDATE users SET timezone=? WHERE id=?').run(tz, uid)
     }
-    function takeAi(limit = defaultAiLimit) {
-      const cap = Math.max(1, Math.floor(Number(limit) || defaultAiLimit))
+    function takeAi(fallback = defaultAiLimit) {
+      if (adminId && uid === adminId) return
+      const personal = db.prepare('SELECT ai_limit FROM users WHERE id=?').get(uid)?.ai_limit
+      const cap = Math.max(1, Math.floor(Number(personal) || guestAiLimit(fallback)))
       const day = today()
       const changed = db.prepare(`UPDATE users SET
         ai_count = CASE WHEN ai_day = ? THEN COALESCE(ai_count, 0) + 1 ELSE 1 END,
@@ -365,15 +437,16 @@ export function openStore(path, userId) {
       marketQueue = next.catch(() => {})
       return next
     }
-    return {userId: uid, get, save, snapshot, records, history, draft, getDraft, resolve, applyEntries, refreshMarket, csv, meta, setMeta,
+    return {userId: uid, adminId, get, save, snapshot, records, history, draft, getDraft, resolve, applyEntries, refreshMarket, csv, meta, setMeta,
       zone, today, clock, setTimezone, takeAi, needsTimezone: () => !zone(),
       log: (date,q,a) => db.prepare('INSERT INTO chat(user_id, date, question, answer) VALUES(?,?,?,?)').run(uid, date, q, a),
-      forUser, listUsers: () => db.prepare('SELECT id FROM users ORDER BY created, id').all().map(row => row.id),
+      forUser, touch, stats, guestAiLimit, setGuestAiLimit, setUserAiLimit,
+      listUsers: () => db.prepare('SELECT id FROM users ORDER BY created, id').all().map(row => row.id),
       close: () => db.close()}
   }
   const close = () => db.close()
   const listUsers = () => db.prepare('SELECT id FROM users ORDER BY created, id').all().map(row => row.id)
-  if (userId == null || userId === '') return {forUser, listUsers, close}
+  if (userId == null || userId === '') return {forUser, listUsers, touch, stats, guestAiLimit, setGuestAiLimit, setUserAiLimit, close}
   const user = forUser(userId)
   user.listUsers = listUsers
   return user

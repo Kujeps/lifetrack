@@ -15,10 +15,24 @@ AI: разбор дня и вопросы коучу.
 Эти данные видишь только ты.
 
 Открой трекер и при первом входе выбери часовой пояс. Его можно сменить позже в настройках.`
+export const adminGuide = `${startGuide}
+
+Админ: /stats — статистика, /limit — лимит AI для пользователей, /broadcast текст — рассылка.`
 const commands = {
   start:'Открыть трекер', ai:'Разбор дня или вопрос коучу', week:'Цели недели, месяца и года',
   review:'Разбор недели', plan:'План на день', work:'Идеи для дохода', habits:'Поддержка отказа', export:'Скачать CSV',
   iphone:'Установить команду для кнопки действия'
+}
+const adminCommands = {
+  ...commands, stats:'Статистика бота', limit:'Лимит AI для пользователей', broadcast:'Рассылка пользователям'
+}
+export function personName(from = {}) {
+  return [from.first_name, from.last_name].filter(Boolean).join(' ').trim()
+}
+function personLine(row) {
+  const name = row.name || 'без имени'
+  const nick = row.username ? ` @${row.username}` : ''
+  return `${name}${nick} · ${row.id}`
 }
 const kinds = {income:'Доход',expense:'Расход',drink:'Алкоголь',goal:'Цель',...activities,note:'Заметка',
   crypto_income:'Криптопоступление',crypto_transfer:'Криптоперевод',crypto_trade:'Покупка монеты',
@@ -40,9 +54,11 @@ export function describe(a) {
 }
 export function createBot(store, coach, config) {
   const owner = Number(config.TELEGRAM_USER_ID)
+  const isAdmin = id => String(id) === String(owner)
   const base = `https://api.telegram.org/bot${config.BOT_TOKEN}/`
   const open = {text:'Открыть трекер',get web_app(){return {url:config.WEBAPP_URL}}}
   const keyboard = {inline_keyboard:[[open]]}
+  const limitFallback = () => config.AI_DAILY_LIMIT || undefined
   async function call(method, params = {}) {
     const data = params instanceof FormData ? {body:params} :
       {headers:{'Content-Type':'application/json'},body:JSON.stringify(params)}
@@ -106,16 +122,57 @@ export function createBot(store, coach, config) {
   async function exportFile(chatId = owner, userStore = store) {
     return session(userStore, Number(chatId) || chatId).exportFile()
   }
+  function statsText() {
+    const data = store.stats ? store.stats(new Date(), limitFallback()) : {users:1, guests:0, today:0, week:0, zoned:0, aiToday:0, guestAiLimit:40, recent:[]}
+    const recent = data.recent.map(row => `${row.admin ? 'админ · ' : ''}${personLine(row)}${row.timezone ? ` · ${row.timezone}` : ''}${row.aiLimit ? ` · лимит ${row.aiLimit}` : ''}`).join('\n')
+    return [`Пользователи: ${data.users}`, `Из них гости: ${data.guests}`, `Новые сегодня: ${data.today}`, `Новые за 7 дней: ${data.week}`,
+      `Выбрали пояс: ${data.zoned}`, `Запросов AI сегодня: ${data.aiToday}`, `Лимит AI для пользователей: ${data.guestAiLimit} в день`,
+      'Администратор без дневного лимита.', recent && `Недавние:\n${recent}`].filter(Boolean).join('\n')
+  }
+  async function notifyJoin(fromId, profile) {
+    if (!store.forUser || isAdmin(fromId)) return
+    const userStore = store.forUser(String(fromId))
+    if (userStore.meta('joinNotified') === '1') return
+    const total = store.listUsers ? store.listUsers().length : 1
+    const nick = profile.username ? ` @${profile.username}` : ''
+    await call('sendMessage',{chat_id:owner, text:`Новый пользователь бота\n${profile.name || 'без имени'}${nick}\nID: ${fromId}\nВсего пользователей: ${total}`})
+    userStore.setMeta('joinNotified', '1')
+  }
+  async function sendBroadcast(text) {
+    const ids = (store.listUsers ? store.listUsers() : [String(owner)]).filter(id => /^\d+$/.test(id) && !isAdmin(id))
+    let sent = 0, failed = 0
+    for (const id of ids) {
+      try {
+        await call('sendMessage',{chat_id:Number(id), text, reply_markup:keyboard})
+        sent++
+      } catch { failed++ }
+      await wait(40)
+    }
+    return {sent, failed, total: ids.length}
+  }
   async function handle(update) {
     const cb = update.callback_query
     const msg = cb?.message ?? update.message
-    const fromId = (cb || msg)?.from?.id
+    const from = (cb || msg)?.from
+    const fromId = from?.id
     if (msg?.chat?.type !== 'private' || !fromId || msg.chat.id !== fromId) return
+    const profile = {name: personName(from), username: from.username || ''}
+    store.touch?.(String(fromId), profile)
     const userStore = store.forUser ? store.forUser(String(fromId)) : store
     const {userCoach, send, replyFinance, respond, propose, exportFile: exportOwn, sendShortcut} = session(userStore, fromId)
+    await notifyJoin(fromId, profile).catch(()=>{})
     if (cb) {
       const [mode,id] = cb.data.split(':')
       await call('answerCallbackQuery',{callback_query_id:cb.id})
+      if (mode === 'bcast') {
+        if (!isAdmin(fromId)) return send('Эта команда только для администратора.')
+        const text = store.meta('broadcast')
+        store.setMeta('broadcast', '')
+        if (id !== 'yes' || !text) return call('editMessageText',{chat_id:fromId, message_id:msg.message_id, text:'Рассылка отменена.'})
+        const result = await sendBroadcast(text)
+        return call('editMessageText',{chat_id:fromId, message_id:msg.message_id,
+          text:`Рассылка завершена. Доставлено: ${result.sent} из ${result.total}.${result.failed ? ` Не доставлено: ${result.failed}.` : ''}`})
+      }
       const draft = userStore.getDraft(id)
       const list = Object.keys(financeCatalog[draft?.kind] || financeCatalog.expense)
       const category = /^cat\d+$/.test(mode) ? list[Number(mode.slice(3))] : undefined
@@ -151,7 +208,29 @@ export function createBot(store, coach, config) {
     if (!msg.text) return send('Пришлите текст или голосовое сообщение.',keyboard)
     const [cmd,...rest] = msg.text.trim().split(/\s+/)
     switch(cmd) {
-      case '/start': return send(startGuide, keyboard)
+      case '/start': return send(isAdmin(fromId) ? adminGuide : startGuide, keyboard)
+      case '/stats':
+        if (!isAdmin(fromId)) return send('Эта команда только для администратора.')
+        return send(statsText(), keyboard)
+      case '/limit': {
+        if (!isAdmin(fromId)) return send('Эта команда только для администратора.')
+        if (!rest.length) return send(`Лимит AI для пользователей: ${store.guestAiLimit?.(limitFallback()) || 40} в день.\nАдминистратор без дневного лимита.\nЧтобы изменить общий лимит: /limit 25\nЧтобы задать лимит одному человеку: /limit ID 10\nЧтобы вернуть человеку общий лимит: /limit ID default`, keyboard)
+        if (rest.length === 1) {
+          const cap = store.setGuestAiLimit(rest[0])
+          return send(`Лимит AI для пользователей: ${cap} в день.`, keyboard)
+        }
+        const cap = rest[1] === 'default' ? store.setUserAiLimit(rest[0], null) : store.setUserAiLimit(rest[0], rest[1])
+        return send(cap == null ? `Для ${rest[0]} снова действует общий лимит.` : `Для ${rest[0]} лимит AI: ${cap} в день.`, keyboard)
+      }
+      case '/broadcast': {
+        if (!isAdmin(fromId)) return send('Эта команда только для администратора.')
+        const text = rest.join(' ').trim()
+        if (!text) return send('Напишите текст рассылки: /broadcast Привет', keyboard)
+        if (text.length > 3500) return send('Текст рассылки слишком длинный.', keyboard)
+        store.setMeta('broadcast', text)
+        const guests = (store.listUsers ? store.listUsers() : []).filter(id => !isAdmin(id)).length
+        return send(`Отправить это сообщение ${guests} пользователям?\n\n${text}`, {inline_keyboard:[[{text:'Отправить', callback_data:'bcast:yes'},{text:'Отмена', callback_data:'bcast:no'}]]})
+      }
       case '/week': {
         const block = (title, list) => `${title}\n`+(list.map(g=>`${g.done?'✓':'○'} ${g.text}`).join('\n') || 'Пока нет целей.')
         return send([block('Цели недели', userStore.get('goals',date).value), block('Цели месяца', userStore.get('monthGoals',date).value), block('Цели года', userStore.get('yearGoals',date).value)].join('\n\n'),keyboard)
@@ -212,6 +291,7 @@ export function createBot(store, coach, config) {
     const bot = await call('getMe')
     if ((await call('getWebhookInfo')).url) throw new Problem('У бота уже настроен webhook. Остановите прежнюю интеграцию.')
     await call('setMyCommands',{commands:Object.entries(commands).map(([command,description])=>({command,description}))})
+    await call('setMyCommands',{commands:Object.entries(adminCommands).map(([command,description])=>({command,description})), scope:{type:'chat', chat_id:owner}})
     await refreshMenu()
     console.log('Telegram: https://t.me/'+bot.username)
     setInterval(()=>remind().catch(()=>console.warn('Напоминание не доставлено')),30000)
@@ -232,5 +312,5 @@ export function createBot(store, coach, config) {
       }
     }
   }
-  return {start,exportFile,handle,remind,syncCrypto,refreshMenu}
+  return {start,exportFile,handle,remind,syncCrypto,refreshMenu,notifyJoin,statsText}
 }

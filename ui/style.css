@@ -41,6 +41,8 @@ strong small { font-size: 17px }
 .stack { display: flex; flex-direction: column; gap: 18px }
 .start { align-items:center; margin: 25vh auto; text-align: center; max-width: 330px; padding: 20px }
 .onboard { margin: 8vh auto 40px; max-width: 420px; text-align: left }
+.adminBox { padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); gap: 12px }
+.adminBox p { white-space: pre-line }
 .onboard h2, .onboard svg { align-self: center }
 .onboard .primary { width: 100% }
 .onboard select, dialog select { width:100%; min-height:47px; margin-top:8px; border:1px solid #e8e8f0; border-radius:13px; padding:12px; background:#f6f6fa; font:inherit }

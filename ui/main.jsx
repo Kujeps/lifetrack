@@ -283,6 +283,21 @@ function Onboarding({busy,error,save}) {
     <button className="primary" disabled={busy} onClick={()=>save(timezone)}>Продолжить</button>
   </div>
 }
+function AdminSettings({stats,busy,saveLimit}) {
+  const [limit,setLimit] = useState(String(stats?.guestAiLimit || 40))
+  useEffect(()=>{if(stats?.guestAiLimit) setLimit(String(stats.guestAiLimit))},[stats?.guestAiLimit])
+  if(!stats) return null
+  return <div className="stack adminBox">
+    <h3>Админ</h3>
+    <p>Пользователи: {stats.users}. Гости: {stats.guests}. Новые сегодня: {stats.today}. За 7 дней: {stats.week}.</p>
+    <p>Выбрали пояс: {stats.zoned}. Запросов AI сегодня: {stats.aiToday}. Рассылка: команда /broadcast в чате с ботом.</p>
+    <label>Лимит AI для пользователей в день
+      <input type="number" min={1} max={1000} inputMode="numeric" value={limit} onChange={e=>setLimit(e.target.value)}/>
+    </label>
+    <button type="button" className="primary" disabled={busy} onClick={()=>saveLimit(Number(limit))}>Сохранить лимит</button>
+    {!!stats.recent?.length && <p>{stats.recent.map(row=>`${row.admin?'админ · ':''}${row.name||'без имени'}${row.username?` @${row.username}`:''} · ${row.id}`).join('\n')}</p>}
+  </div>
+}
 function IPhoneSetup() {
   const [connection,setConnection] = useState('')
   const [info,setInfo] = useState('')
@@ -497,6 +512,7 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
           </>}
         </> : key==='settings' ? <>
           {!state.demo&&<IPhoneSetup/>}
+          {state.admin&&<AdminSettings stats={state.adminStats} busy={busy} saveLimit={guestAiLimit=>run('admin',{guestAiLimit})}/>}
           <ZoneSelect value={timezone} onChange={setTimezone}/>
           <label className="row spread"><Bell size={20}/>Напоминать в Telegram<input type="checkbox" checked={settings.enabled} onChange={e=>setSettings({...settings,enabled:e.target.checked})}/></label>
           <label>Время · {timezone}<input type="time" name="time" required defaultValue={settings.time}/></label>
@@ -610,7 +626,7 @@ function App() {
           setTimeout(()=>URL.revokeObjectURL(a.href),1000)
         } else setError('CSV отправлен в Telegram')
       } else { setState(result); stateRef.current = result }
-      setModal(null)
+      if(path!=='admin') setModal(null)
       if(path==='save' && tg?.isVersionAtLeast('6.1')) tg.HapticFeedback?.impactOccurred('light')
       return true
     } catch(e) {

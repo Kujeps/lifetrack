@@ -14,7 +14,7 @@ function parseDate(userStore, value) {
   return date
 }
 
-export function telegramUser(raw, config) {
+export function telegramProfile(raw, config) {
   if (!config.BOT_TOKEN || !raw) return null
   const params = new URLSearchParams(raw)
   const hash = params.get('hash')
@@ -27,9 +27,15 @@ export function telegramUser(raw, config) {
   if (!timingSafeEqual(expected, Buffer.from(hash,'hex'))) return null
   const age = Date.now()/1000 - Number(params.get('auth_date'))
   try {
-    const id = String(JSON.parse(params.get('user')).id)
-    return age >= -30 && age <= 86400 && /^\d+$/.test(id) ? id : null
+    const user = JSON.parse(params.get('user'))
+    const id = String(user.id)
+    if (!(age >= -30 && age <= 86400 && /^\d+$/.test(id))) return null
+    return {id, name:[user.first_name, user.last_name].filter(Boolean).join(' ').trim(), username:user.username || ''}
   } catch { return null }
+}
+
+export function telegramUser(raw, config) {
+  return telegramProfile(raw, config)?.id || null
 }
 
 export function authorized(raw, config) {
@@ -60,10 +66,15 @@ export function handler(app) {
       }
       shortcut = path==='/api/iphone/preview' || path==='/api/iphone/confirm'
       if (demo && path.startsWith('/api/iphone/')) throw new Problem('Подключение доступно только в Telegram.',403)
-      const telegramId = demo ? null : shortcut ? null : telegramUser(req.headers['x-telegram-init'],config)
+      const profile = demo || shortcut ? null : telegramProfile(req.headers['x-telegram-init'],config)
+      const telegramId = profile?.id || null
       if (shortcut) iphone.requireKey(req.headers.authorization)
       else if (!demo && !telegramId)
         throw new Problem('Откройте трекер через кнопку в личном чате с ботом.',401)
+      if (profile) {
+        store.touch?.(telegramId, profile)
+        try { await app.bot?.notifyJoin?.(telegramId, profile) } catch {}
+      }
       if (req.method !== 'POST' || req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') throw new Problem('Ожидается JSON',405)
       let size = 0
       const chunks = []
@@ -82,10 +93,18 @@ export function handler(app) {
       const userStore = demo || !store.forUser ? store : store.forUser(telegramId)
       const userCoach = userStore === store || userStore.userId === store.userId ? coach : createCoach(userStore, config)
       const previousToday = userStore.today ? userStore.today() : localDate()
+      const statePayload = (date) => {
+        const payload = {...userStore.snapshot(date), demo}
+        if (!demo && telegramId === String(config.TELEGRAM_USER_ID)) {
+          payload.admin = true
+          payload.adminStats = store.stats(new Date(), config.AI_DAILY_LIMIT)
+        }
+        return payload
+      }
       if ((path === '/api/timezone' || path === '/api/save') && input.timezone)
         userStore.setTimezone(z.string().trim().min(1).max(80).parse(input.timezone))
       if (path === '/api/timezone')
-        return res.end(JSON.stringify({...userStore.snapshot(userStore.today()), demo}))
+        return res.end(JSON.stringify(statePayload(userStore.today())))
       let date = input.timezone && (!input.date || input.date === previousToday)
         ? userStore.today()
         : parseDate(userStore, input.date)
@@ -119,10 +138,16 @@ export function handler(app) {
         case '/api/export':
           if (!demo) { await app.bot.exportFile(telegramId, userStore); return res.end('{}') }
           return res.end(JSON.stringify({csv:userStore.csv()}))
+        case '/api/admin': {
+          if (demo || telegramId !== String(config.TELEGRAM_USER_ID)) throw new Problem('Недостаточно прав.',403)
+          if (input.guestAiLimit != null) store.setGuestAiLimit(input.guestAiLimit)
+          if (input.userId && 'aiLimit' in input) store.setUserAiLimit(input.userId, input.aiLimit)
+          return res.end(JSON.stringify(statePayload(userStore.today())))
+        }
         default: throw new Problem('Не найдено',404)
       }
       if (userStore.today && date > userStore.today()) date = userStore.today()
-      res.end(JSON.stringify({...userStore.snapshot(date),demo}))
+      res.end(JSON.stringify(statePayload(date)))
     } catch(e) {
       const invalid = e instanceof z.ZodError || e instanceof SyntaxError
       res.statusCode = e instanceof Problem ? e.status : invalid ? 400 : 500
