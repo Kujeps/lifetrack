@@ -1,0 +1,427 @@
+import React, {useEffect, useRef, useState} from 'react'
+import {createRoot} from 'react-dom/client'
+import {Sunrise, BookOpen, Target, ChartNoAxesColumn, Sparkles, Settings2, CalendarDays, X, ChevronRight, ChevronLeft,
+  Plus, Minus, Check, CloudCheck, Utensils, Dumbbell, BriefcaseBusiness, Wallet, Cigarette, Wine,
+  NotebookPen, Trash2, Download, Mic, ArrowUpRight, ArrowDownRight, Bell, Send, Pencil, ChevronDown, Smartphone, Copy} from 'lucide-react'
+import '@fontsource-variable/manrope'
+import './style.css'
+import Landscape from './Landscape'
+import {HealthCards, HealthForm, HealthSettings, HealthStats, Nutrition, SleepCard, healthFields, healthTitles, readSettings} from './Health'
+import {drinkExpenses,expenses,habitCounts,products} from '../shared.js'
+import {activities, atNoon, monday, shift, range, total, summary, prompts, mealKeys, mealLabels, mealsFor, mealFields, stepMeals} from '../shared.js'
+
+const tg = window.Telegram?.WebApp
+tg?.ready()
+tg?.expand()
+const tabs = [['Дневник',BookOpen],['Цели',Target],['Статистика',ChartNoAxesColumn],['AI-коуч',Sparkles]]
+const types = {money:'Финансы',smoking:'Курение',drinks:'Алкоголь',goals:'Цель недели',foodNote:'Питание',activities:'Тренировки',
+  notes:'Заметки',hours:'Работа',calendar:'Выбрать дату',settings:'Настройки',...healthTitles}
+const short = date => atNoon(date).toLocaleDateString('ru',{day:'numeric',month:'short'}).replace('.','')
+const rub = n => `${(n/100).toLocaleString('ru')} ₽`
+const daysOfWeek = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс']
+const formatDate = d => atNoon(d).toLocaleDateString('ru',{day:'numeric',month:'long',year:'numeric'}).replace(/ г\.$/,'')
+async function api(path,data) {
+  const res = await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Init':tg?.initData || ''},body:JSON.stringify(data)})
+  const result = await res.json()
+  if (!res.ok) throw new Error(result.error)
+  return result
+}
+function Icon({icon:I,color}) {
+  return <span className={'icon '+color}><I size={21}/></span>
+}
+function Stepper({value,label,change,max}) {
+  return <div className="row step">
+    <button aria-label={`Уменьшить: ${label}`} onClick={()=>change(Math.max(0,value-1))} disabled={!value}><Minus/></button>
+    <button aria-label={`Увеличить: ${label}`} onClick={()=>change(Math.min(max,value+1))} disabled={value>=max}><Plus/></button>
+  </div>
+}
+function Week({state,go,open,ask}) {
+  const {date,today,days} = state
+  const start = monday(date)
+  const title = date === today ? 'Сегодня' : date === shift(today,-1) ? 'Вчера' : atNoon(date).toLocaleDateString('ru',{weekday:'long'})
+  return <section className="calendar card">
+    <div className="hero">
+      <Landscape/>
+      <div className="over">
+        <h1>{title}</h1>
+        <button className="row date" onClick={()=>open('calendar')}>{formatDate(date)}<ChevronDown size={17}/></button>
+        <button className="pill ai" onClick={()=>ask(prompts.day)}><Sparkles size={18}/>AI-разбор</button>
+      </div>
+      <button className="calendarButton" aria-label="Календарь" onClick={()=>open('calendar')}><CalendarDays size={20}/></button>
+    </div>
+    <div className="week">
+      <button aria-label="Предыдущая неделя" disabled={start<='1900-01-07'} onClick={()=>go(shift(date,-7))}><ChevronLeft/></button>
+      {range(start,7).map((d,i)=><button className={'weekday '+(d===date?'active':'')} aria-pressed={d===date} key={d}
+        disabled={d>today} onClick={()=>go(d)}><span>{daysOfWeek[i]}</span><b>{Number(d.slice(-2))}</b><i className={days[d]?'logged':''}/></button>)}
+      <button aria-label="Следующая неделя" disabled={shift(start,7)>today} onClick={()=>go(shift(date,7)>today?today:shift(date,7))}><ChevronRight/></button>
+    </div>
+    {date!==today && <button className="link backToday" onClick={()=>go(today)}>Вернуться к сегодняшнему дню</button>}
+  </section>
+}
+function Goals({state,open,save,preview=false,navigate}) {
+  const list = state.goals.value
+  const done = list.filter(g=>g.done).length
+  const start = monday(state.date)
+  return <section className={'card goals '+(preview?'preview':'')}>
+    <div className="row spread"><button className="row" onClick={()=>navigate(1)}><Icon icon={Target} color="purple"/><h3>Цели недели</h3></button>
+      {preview ? <button aria-label="Все цели" onClick={()=>navigate(1)}><ChevronRight/></button> : <b>{done} из {list.length}</b>}</div>
+    {!preview && <p>{short(start)} — {short(shift(start,6))} · до 5 целей</p>}
+    {!!list.length && <div className="track"><i style={{width:`${done*100/list.length}%`}}/></div>}
+    {list.map((g,i)=><div className="row entry" key={i}>
+      <button className={'row fill goal '+(g.done?'done':'')} aria-pressed={g.done}
+        onClick={()=>save('goals',list.map((v,j)=>i===j?{...g,done:!g.done}:v))}><span>{g.done&&<Check size={15}/>}</span>{g.text}</button>
+      {!preview && <button aria-label="Изменить цель" onClick={()=>open('goals',i)}><Pencil size={17}/></button>}
+    </div>)}
+    {list.length < 5 && <button className="add" onClick={()=>open('goals')}><Plus size={18}/>Добавить цель</button>}
+  </section>
+}
+function Diary({state,save,open,busy,estimate}) {
+  const day = state.day.value
+  const change = fields => save('day',{...day,...fields})
+  const dishes = mealKeys.filter(k=>day.mealDetails?.[k]).map(k=>`${mealLabels[k]}: ${day.mealDetails[k]}`)
+  if (day.snacks) dishes.push(`Перекусы: ${day.snacks}`)
+  const counts = habitCounts(day)
+  function addSmoke(product) {
+    const time = new Date().toLocaleTimeString('en-GB',{timeZone:state.zone,hour:'2-digit',minute:'2-digit'})
+    change({smoking:[...day.smoking,{product,time,amount:1}]})
+  }
+  const heading = (icon,color,label,key) => <button className="row head" onClick={()=>open(key)}>
+    <Icon icon={icon} color={color}/><h3>{label}</h3><ChevronRight size={17}/></button>
+  return <>
+    <div className="row spread sectionTitle"><h2>Мой день</h2>
+      <span className="row status"><CloudCheck size={17}/>{busy?'Обновление…':state.day.version?'Сохранено':'Автосохранение'}</span>
+    </div>
+    <div className="grid">
+      <SleepCard {...{day,change,heading,open}}/>
+      <div className="card metric">
+        {heading(Utensils,'orange','Питание','foodNote')}
+        <div className="row spread"><button onClick={()=>open('foodNote')}><strong>{day.meals} <small>/ 3</small></strong></button>
+          <Stepper label="питание" value={day.meals} max={3} change={count=>{
+            const next = stepMeals(day,count)
+            if (next) change(next)
+            else open('foodNote')
+          }}/></div>
+        <button className="mealPreview" onClick={()=>open('foodNote')}>
+          {dishes.length ? dishes.map(d=><span key={d}>{d}</span>) : <span>{day.foodNote || 'Что я ел?'}</span>}
+        </button>
+      </div>
+      <Nutrition day={day} busy={busy} estimate={estimate} demo={state.demo}/>
+      <div className="card metric training">
+        {heading(Dumbbell,'mint','Тренировки','activities')}
+        <div>
+          {Object.entries(activities).map(([name,label])=><div key={name}>
+            <button className="row goal activity" aria-label={label} aria-pressed={!!day[name]}
+              disabled={busy} onClick={()=>change({[name]:!day[name]})}>
+              <span>{day[name]&&<Check size={16}/>}</span>{name==='workout'?'Основная':label}
+            </button>
+            {day[`${name}Note`] && <button className="activityNote" onClick={()=>open('activities')}>{day[`${name}Note`]}</button>}
+          </div>)}
+        </div>
+      </div>
+      <div className="card metric">
+        {heading(BriefcaseBusiness,'blue','Работа','hours')}
+        <div className="row spread"><button onClick={()=>open('hours')}><strong>{day.hours} <small>ч</small></strong></button>
+          <Stepper label="работа" value={day.hours} max={24} change={hours=>change({hours,hoursLogged:true})}/></div>
+      </div>
+      <HealthCards {...{state,open,heading,change,busy}}/>
+      <section className="wide card finances">
+        <div className="row spread"><button className="row" onClick={()=>open('money')}><Icon icon={Wallet} color="green"/><h3>Финансы</h3></button>
+          <button className="link row" onClick={()=>open('money')}><Plus size={17}/>Добавить</button></div>
+        <div className="amounts">{['income','expense'].map((k,i)=><button key={k} onClick={()=>open('money',null,k)}>
+          <span className="row">{i?<ArrowUpRight className="red"/>:<ArrowDownRight className="teal"/>}{i?'Расход':'Доход'}</span>
+          <strong>{rub(i?expenses(day):total(day.money,k))}</strong></button>)}</div>
+      </section>
+      <section className="card wide habits">
+        {Object.entries(products).map(([product,label],i)=><div className="row" key={product}>
+          <button className="row head" onClick={()=>open('smoking',null,product)}><Icon icon={Cigarette} color={i?'gray':'blue'}/><h3>{label}</h3><ChevronRight size={17}/></button>
+          <b>{counts[i]??'—'} шт.</b>
+          <button className="quick" disabled={busy} aria-label={`+1 ${label}`} onClick={()=>addSmoke(product)}>+1</button>
+        </div>)}
+        <div className="row">{heading(Wine,'rose','Алкоголь','drinks')}<b>{counts[2]??'—'} случ.</b>
+          <button className="quick" aria-label="Добавить алкоголь" onClick={()=>open('drinks')}><Plus size={18}/></button></div>
+      </section>
+      <button className="wide card notes" onClick={()=>open('notes')}>
+        <span className="row"><Icon icon={NotebookPen} color="gold"/><h3>Заметки</h3><Pencil size={17}/></span>
+        <p>{day.notes || 'Как прошёл день?'}</p>
+      </button>
+      <button className={'wide '+(day.closed?'link':'primary')} disabled={busy} onClick={()=>day.closed?change({closed:false}):open('closed')}>
+        <Check size={18}/>{day.closed?'День завершён · Открыть снова':'Завершить день'}
+      </button>
+    </div>
+  </>
+}
+
+function Stats({state,navigate}) {
+  const [month,setMonth] = useState(false)
+  const {date,days,weeks} = state
+  const start = month?date.slice(0,8)+'01':monday(date)
+  const dates = range(start,month?Number(date.slice(-2)):((atNoon(date).getDay()+6)%7)+1)
+  const s = summary(days,dates)
+  const goals = Object.entries(weeks).filter(([w])=>w>=monday(start)&&w<=monday(date)).flatMap(([,list])=>list)
+  return <div className="stack">
+    <div className="row spread"><h2>Статистика</h2><div className="choice">
+      <button aria-pressed={!month} onClick={()=>setMonth(false)}>Неделя</button><button aria-pressed={month} onClick={()=>setMonth(true)}>Месяц</button></div></div>
+    <section className="card stack">
+      <h3>{short(start)} — {short(date)}</h3>
+      <p>Дней с записями: {s.count} из {dates.length}. Проценты учитывают отметки и завершённые дни. Сон без оценки не учитывается.</p>
+      {[['Сон по режиму',s.sleep],['3 приёма пищи',s.food],['Зарядка',s.warmup],['Основная тренировка',s.training]].map(([label,pct])=><div key={label}>
+        <div className="row spread">{label}<b>{pct===null?'—':`${pct}%`}</b></div><div className="track"><i style={{width:`${pct||0}%`}}/></div></div>)}
+      <button className="row spread link" onClick={()=>navigate(1)}>{month?'Цели за период':'Цели недели'} <b>{goals.filter(g=>g.done).length} из {goals.length}</b></button>
+      <div className="row spread">Работа <b>{Number(s.hours.toFixed(2))} ч</b></div>
+      <div className="row spread">Доход <b className="teal">{rub(s.income)}</b></div>
+      <div className="row spread">Расход <b className="red">{rub(s.expense)}</b></div>
+    </section>
+    <HealthStats {...{state,dates,short}}/>
+  </div>
+}
+function Coach({state,ask,busy}) {
+  const [text,setText] = useState('')
+  return <div className="stack"><h2>AI-коуч</h2>
+    <section className="card stack">
+      <h3>Что обсудим?</h3>
+      <p>{state.demo?'Деморежим: AI доступен в Telegram.':'В OpenRouter передаются вопрос, недавний диалог, цели и записи за 14 дней до выбранной даты включительно.'}</p>
+      <div className="topics">{['Разбор дня','Итоги недели','План дня','Работа и доход','Привычки'].map((v,i)=>
+        <button key={v} disabled={busy} onClick={()=>ask(Object.values(prompts)[i])}>{v}</button>)}</div>
+      <form className="row" onSubmit={async e=>{e.preventDefault(); if(await ask(text)) setText('')}}>
+        <input placeholder="Задайте вопрос…" maxLength={2500} value={text} onChange={e=>setText(e.target.value)}/>
+        <button className="primary" disabled={busy||!text.trim()} aria-label="Отправить"><Send size={19}/></button>
+      </form>
+    </section>
+    {busy&&<p role="status">Готовлю ответ…</p>}
+    {state.history.slice().reverse().map(h=><section className="card stack history" key={h.id}><small>{formatDate(h.date)}</small><b>{h.question}</b><p>{h.answer}</p></section>)}
+  </div>
+}
+
+function MealInput({name,value}) {
+  const [text,setText] = useState(value??'')
+  const [checked,setChecked] = useState(value!==null)
+  return <div className="mealInput">
+    <label className="row">{mealLabels[name]}<input type="checkbox" name={`${name}Done`} checked={checked}
+      onChange={e=>setChecked(e.target.checked)}/></label>
+    <textarea rows={2} name={name} aria-label={`Что на ${mealLabels[name].toLowerCase()}?`}
+      placeholder="Что я ел?" maxLength={500} value={text}
+      onChange={e=>{setText(e.target.value); setChecked(!!e.target.value.trim())}}/>
+    {!checked && text.trim() && <small className="red">При сохранении описание удалится</small>}
+  </div>
+}
+
+function ActivityInput({name,label,day}) {
+  const note = `${name}Note`
+  const [checked,setChecked] = useState(!!day[name])
+  const [text,setText] = useState(day[note]??'')
+  return <div className="activityInput">
+    <label className="row">{label}<input type="checkbox" name={name} checked={checked}
+      onChange={e=>setChecked(e.target.checked)}/></label>
+    <textarea rows={3} name={note} maxLength={500} value={text} aria-label={`${label}: описание и самочувствие`}
+      placeholder={name==='warmup'?'Например, 10 минут растяжки, стало легче':'Например, пробежал 5 км за 30 минут, чувствую себя хорошо'}
+      onChange={e=>{
+        if(!text.trim() && e.target.value.trim()) setChecked(true)
+        setText(e.target.value)
+      }}/>
+    {!checked && text.trim() && <small>Заметка сохранится без отметки о выполнении.</small>}
+  </div>
+}
+
+function IPhoneSetup() {
+  const [connection,setConnection] = useState('')
+  const [info,setInfo] = useState('')
+  const [pending,setPending] = useState(false)
+  const field = useRef()
+  async function update(mode) {
+    setPending(true)
+    try {
+      const result = await api(`iphone/${mode}`,{})
+      setConnection(mode==='pair'?JSON.stringify(result):'')
+      setInfo(mode==='pair'?'Строка доступна до закрытия настроек. Не пересылай её.':'Доступ команды отозван.')
+    } catch(e) {setInfo(e.message)}
+    finally {setPending(false)}
+  }
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(connection)
+      setInfo('Скопировано. Вставь в команду «Жизнь» при установке.')
+    } catch {
+      field.current.focus()
+      field.current.select()
+      setInfo('Выбери «Скопировать» над выделенной строкой.')
+    }
+  }
+  return <details className="iphoneSetup">
+    <summary><Smartphone size={19}/>Кнопка действия · iPhone<ChevronDown size={16}/></summary>
+    <div className="stack">
+      <p>Получи файл командой /iphone в боте. Скопируй подключение ниже и вставь при установке. Команда может добавлять записи, но не читать дневник.</p>
+      <p>Новая строка отключит старую. При смене временного адреса замени первое поле «Текст» в команде. Ключи бота и AI вводить не нужно.</p>
+      {connection ? <>
+        <textarea aria-label="Строка подключения iPhone" rows={3} readOnly ref={field} value={connection} onFocus={e=>e.target.select()}/>
+        <button type="button" className="primary" onClick={copy}><Copy size={18}/>Скопировать подключение</button>
+      </> : <button type="button" disabled={pending} className="primary" onClick={()=>update('pair')}>Создать подключение</button>}
+      {info&&<p role="status">{info}</p>}
+      <button type="button" disabled={pending} className="red" onClick={()=>update('revoke')}>Отозвать доступ iPhone</button>
+    </div>
+  </details>
+}
+
+function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
+  const {key,index,kind} = modal
+  const day = state.day.value
+  const editing = index!=null
+  const [income,setIncome] = useState(kind==='income')
+  const existing = editing && (key==='drinks'||key==='smoking') ? day[key][index] : null
+  const [product,setProduct] = useState(existing ? existing.product??'cigarette' : kind || 'neo')
+  const [cost,setCost] = useState(existing?.cost!=null?String(existing.cost/100):'')
+  const costCents = cost==='' ? null : Math.round(Number(cost)*100)
+  const possibleDuplicate = day.money.some(e=>e.kind==='expense' && e.amount===costCents)
+  const [settings,setSettings] = useState(state.settings.value)
+  const money = key==='money', drinks = key==='drinks', smoke = key==='smoking'
+  const list = day[key]
+  const dialog = useRef()
+  useEffect(()=>{dialog.current.showModal()},[])
+  function submit(e) {
+    e.preventDefault()
+    const form = Object.fromEntries(new FormData(e.target))
+    const {text='',amount,time,date} = form
+    if(key in healthTitles) return save('day',{...day,...healthFields(key,form)})
+    if(key==='activities') {
+      const next = {...day}
+      for (const name of Object.keys(activities)) {
+        next[name] = form[name] ? true : day[name] == null ? null : false
+        next[`${name}Note`] = form[`${name}Note`].trim()
+      }
+      return save('day',next)
+    }
+    if(key==='foodNote') {
+      const details = Object.fromEntries(mealKeys.map(k=>[k,form[`${k}Done`]?form[k].trim():null]))
+      return save('day',{...day,...mealFields(details),foodNote:text,snacks:form.snacks})
+    }
+    if(key==='calendar') return go(date)
+    if(key==='settings') return save('settings',readSettings(settings,form))
+    if(key==='goals') {
+      const goals = state.goals.value.slice()
+      goals[index??goals.length] = {text,done:goals[index]?.done||false}
+      return save('goals',goals)
+    }
+    if(key==='hours') return save('day',{...day,hours:Number(amount),hoursLogged:true})
+    let value = text
+    if(money||drinks||smoke) {
+      const record = money ? {text,kind:income?'income':'expense',amount:Math.round(Number(amount)*100)} : {text,time,amount:Number(amount)}
+      if(smoke) record.product=product
+      if(drinks) Object.assign(record,{cost:costCents,addExpense:!!costCents && !!form.addExpense})
+      value = existing ? list.map((entry,i)=>i===index?record:entry) : [...list,record]
+    }
+    save('day',{...day,[key]:value})
+  }
+  return <dialog ref={dialog} onCancel={close} onClick={e=>{if(e.target===dialog.current)close()}}>
+    <form className="stack" onSubmit={submit}>
+      <div className="row spread"><h2>{types[key]}</h2><button type="button" className="close" aria-label="Закрыть" onClick={close}><X size={21}/></button></div>
+      {warning}
+      {key in healthTitles ? <HealthForm field={key} day={day}/> :
+        key==='calendar' ? <label>Дата<input type="date" name="date" defaultValue={state.date} min="1900-01-01" max={state.today} required/></label> :
+        key==='settings' ? <>
+          {!state.demo&&<IPhoneSetup/>}
+          <label className="row spread"><Bell size={20}/>Напоминать в Telegram<input type="checkbox" checked={settings.enabled} onChange={e=>setSettings({...settings,enabled:e.target.checked})}/></label>
+          <label>Время · {state.zone}<input type="time" name="time" required defaultValue={settings.time}/></label>
+          <HealthSettings settings={settings}/>
+          <button type="button" className="row link" onClick={exportFile}><Download size={18}/>{state.demo?'Скачать CSV':'Отправить CSV в Telegram'}</button>
+          <p>{state.demo?'Демо: данные временные, отправка сообщений выключена.':'Данные хранятся на компьютере. Для AI-ответов и распознавания голоса используется OpenRouter.'}</p>
+        </> : key==='goals' ? <>
+          <label>Что хотите сделать?<input name="text" required pattern=".*\S.*" maxLength={200} defaultValue={state.goals.value[index]?.text}/></label>
+          {editing&&<button type="button" className="red" onClick={()=>save('goals',state.goals.value.filter((_,i)=>index!==i))}>Удалить цель</button>}
+        </> : money||drinks||smoke||key==='hours' ? <>
+          {money&&<div className="choice"><button type="button" aria-pressed={!income} onClick={()=>setIncome(false)}>Расход</button><button type="button" aria-pressed={income} onClick={()=>setIncome(true)}>Доход</button></div>}
+          {smoke&&<div className="choice">{Object.entries(products).map(([k,label])=><button type="button" key={k} aria-pressed={product===k} onClick={()=>setProduct(k)}>{label}</button>)}</div>}
+          <label>{money?'Сумма, ₽':smoke?'Количество, шт.':drinks?'Количество':'Часы работы за день'}
+            <input type="number" name="amount" step={smoke?1:0.01} min={key==='hours'?0:smoke?1:0.01}
+              max={money?1e9:smoke?500:drinks?100000:24} required inputMode={smoke?'numeric':'decimal'} defaultValue={existing?.amount??(key==='hours'?day.hours:smoke?1:'')}/></label>
+          {(money||drinks)&&<label>{money?'Категория (необязательно)':'Напиток и единица измерения'}<input name="text" required={drinks} maxLength={200} defaultValue={existing?.text} placeholder={money?'Например, продукты':'Например, пиво, мл'}/></label>}
+          {(smoke||drinks)&&<label>Время<input name="time" type="time" defaultValue={existing?.time??state.time} required/></label>}
+          {drinks&&<>
+            <label>Общая стоимость, ₽ (необязательно)<input type="number" min={0} max={1e9} step={0.01} inputMode="decimal" value={cost} onChange={e=>setCost(e.target.value)}/></label>
+            {costCents>0&&<><label className="row">Добавить в расходы<input type="checkbox" name="addExpense" defaultChecked={existing?.addExpense??false}/></label>
+              <p>{possibleDuplicate?'Расход на такую сумму уже есть. Не отмечай повторно, если это та же покупка.':'Оставь выключенным, если покупка уже есть в финансах.'}</p></>}
+          </>}
+        </> : key==='foodNote' ? <>
+          <p>Впиши блюдо или просто отметь приём пищи галочкой.</p>
+          {mealKeys.map(k=><MealInput key={k} name={k} value={mealsFor(day)[k]}/>)}
+          <label>Перекусы<textarea rows={2} name="snacks" defaultValue={day.snacks} maxLength={500} placeholder="Например, яблоко и 30 г орехов"/></label>
+          <label>Общая заметка о питании<textarea rows={2} name="text" defaultValue={day.foodNote} maxLength={500} placeholder="Необязательно"/></label>
+        </> : key==='activities' ? <>
+          <p>Отметь, что сделал, или опиши упражнения и самочувствие.</p>
+          {Object.entries(activities).map(([name,label])=><ActivityInput key={name} name={name} label={label} day={day}/>)}
+        </> : <label>Как прошёл день?
+          <textarea rows={5} name="text" defaultValue={list} maxLength={5000}/></label>}
+      <button className="primary" disabled={busy}>{key==='closed'?'Завершить день':key==='calendar'?'Перейти':!existing&&(money||drinks||smoke)?'Добавить':'Сохранить'}</button>
+      {money&&drinkExpenses(day).map((e,i)=><button className="row spread entry" key={i} type="button" onClick={()=>open('drinks')}>
+        − {rub(e.cost)} · {e.text} <small>Из алкоголя</small></button>)}
+      {Array.isArray(list)&&list.map((e,i)=><div className="row spread entry" key={i}>
+        <span>{money?(e.kind==='income'?'+ ':'− ')+rub(e.amount):`${e.time} · ${e.amount}`} {smoke?products[e.product??'cigarette']:e.text}
+          {drinks && e.cost!=null && <small> · {rub(e.cost)}{e.addExpense?' (в расходах)':''}</small>}</span>
+        <div className="row">
+          {(drinks||smoke)&&<button type="button" aria-label="Изменить запись" onClick={()=>open(key,i)}><Pencil size={17}/></button>}
+          <button type="button" aria-label="Удалить запись" onClick={()=>save('day',{...day,[key]:list.filter((_,j)=>i!==j)})}><Trash2 size={17}/></button>
+        </div></div>)}
+    </form>
+  </dialog>
+}
+
+function App() {
+  const [state,setState] = useState(null)
+  const [tab,setTab] = useState(0)
+  const [modal,setModal] = useState(null)
+  const [busy,setBusy] = useState(false)
+  const [error,setError] = useState('')
+  const lock = useRef(false)
+  async function run(path,fields={}) {
+    if(lock.current) return false
+    lock.current = true
+    setBusy(true); setError('')
+    try {
+      const result = await api(path,{date:state?.date,...fields})
+      if(path==='export') {
+        if(result.csv) {
+          const a = document.createElement('a')
+          a.href = URL.createObjectURL(new Blob([result.csv],{type:'text/csv'}))
+          a.download = 'life.csv'; a.click()
+          setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+        } else setError('CSV отправлен в Telegram')
+      } else setState(result)
+      setModal(null)
+      if(path==='save' && tg?.isVersionAtLeast('6.1')) tg.HapticFeedback?.impactOccurred('light')
+      return true
+    } catch(e) {
+      setError(e.message || 'Ошибка подключения')
+      return false
+    } finally { lock.current=false; setBusy(false) }
+  }
+  const go = date=>run('state',{date})
+  useEffect(()=>{go()},[])
+  useEffect(()=>{
+    const refresh = ()=>{if(!document.hidden&&!modal&&state) go(state.date===state.today?undefined:state.date)}
+    document.addEventListener('visibilitychange',refresh)
+    return ()=>document.removeEventListener('visibilitychange',refresh)
+  },[state,modal])
+  if(!state) return <div className="start stack"><Sunrise size={54}/><h2>Жизнь</h2>{error?<><p>{error}</p><button className="link" onClick={()=>go()}>Повторить</button></>:'Загружаю дневник…'}</div>
+  function navigate(i) {setTab(i);setError('');window.scrollTo(0,0)}
+  const common = {state,busy,navigate,go,open:(key,index=null,kind)=>{setError('');setModal({key,index,kind})},
+    save:(type,value)=>run('save',{type,value,version:state[type].version}),
+    estimate:()=>run('nutrition',{version:state.day.version}),
+    ask:question=>{navigate(3);return run('ask',{question})}}
+  const warning = error&&<div className="notice" role="alert">{error}<button type="button" onClick={()=>go(state.date)}>Обновить</button><button type="button" aria-label="Скрыть" onClick={()=>setError('')}><X size={16}/></button></div>
+  return <>
+    <header><div className="shell row spread">
+      <button className="brand row" onClick={()=>navigate(0)}><Sunrise size={34} strokeWidth={2.4}/>Жизнь</button>
+      <nav>{tabs.map(([label,I],i)=><button className={tab===i?'current':''} key={label} onClick={()=>navigate(i)}><I size={20}/>{label}</button>)}</nav>
+      <div className="row">{state.demo&&<span className="demo">Демо</span>}<button className="settings" aria-label="Настройки" onClick={()=>common.open('settings')}><Settings2 size={22}/></button></div>
+    </div></header>
+    <main className="shell">
+      <aside><Week {...common}/>{tab!==1&&<Goals preview {...common}/>}
+        <div className="hint row"><Mic size={21}/><p>В чате с ботом можно записать голосом: «Потратил 450 на продукты»</p></div>
+      </aside>
+      <article>
+        {!modal&&warning}
+        {tab===0?<Diary {...common}/>:tab===1?<Goals {...common}/>:tab===2?<Stats {...common}/>:<Coach {...common}/>}
+      </article>
+    </main>
+    {modal&&<Editor key={`${modal.key}-${modal.index}`} {...common} modal={modal} close={()=>{setModal(null);setError('')}} exportFile={()=>run('export')} warning={warning}/>}
+  </>
+}
+createRoot(document.getElementById('root')).render(<App/>)

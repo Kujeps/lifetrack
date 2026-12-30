@@ -1,0 +1,156 @@
+import { setTimeout as wait } from 'node:timers/promises'
+import { readFile } from 'node:fs/promises'
+import { activities, feelings, localDate, localTime, mealLabels, missing, monday, products, prompts } from './shared.js'
+import { Problem } from './store.js'
+
+const commands = {
+  start:'Открыть трекер', ai:'Разбор дня или вопрос коучу', week:'Цели недели',
+  review:'Разбор недели', plan:'План на день', work:'Идеи для дохода', habits:'Поддержка отказа', export:'Скачать CSV',
+  iphone:'Установить команду для кнопки действия'
+}
+const kinds = {income:'Доход',expense:'Расход',drink:'Алкоголь',goal:'Цель',...activities,note:'Заметка',
+  ...feelings,...mealLabels,snacks:'Перекусы',water:'Вода',weight:'Вес',sleepQuality:'Качество сна',bedtime:'Заснул',wake:'Проснулся'}
+const categories = ['Продукты','Транспорт','Кафе','Другое']
+export function describe(a) {
+  const money = ['expense','income'].includes(a.kind)
+  const name = a.kind==='smoke'?products[a.product??'cigarette']:kinds[a.kind]
+  const cost = a.kind==='drink' && a.cost!=null && `${a.cost/100} ₽ (${a.addExpense?'добавлю в расход':'без списания'})`
+  return [name+':',money ? `${a.amount/100} ₽` : a.amount, {water:'мл',weight:'кг'}[a.kind],a.text,a.time,cost].filter(Boolean).join(' ')
+}
+export function createBot(store, coach, config) {
+  const owner = Number(config.TELEGRAM_USER_ID)
+  const base = `https://api.telegram.org/bot${config.BOT_TOKEN}/`
+  const open = {text:'Открыть трекер',get web_app(){return {url:config.WEBAPP_URL}}}
+  const keyboard = {inline_keyboard:[[open]]}
+  async function call(method, params = {}) {
+    const data = params instanceof FormData ? {body:params} :
+      {headers:{'Content-Type':'application/json'},body:JSON.stringify(params)}
+    const response = await fetch(base+method,{method:'POST',signal:AbortSignal.timeout(40000),...data})
+    if (!response.ok) throw new Problem(`Telegram: ${method} (${response.status})`,502)
+    return (await response.json()).result
+  }
+  const send = (text,reply_markup) => call('sendMessage',{chat_id:owner,text,reply_markup})
+  async function respond(date,question) {
+    const answer = await coach.ask(date,question)
+    for (let i=0;i<answer.length;i+=3900) await send(answer.slice(i,i+3900))
+  }
+  async function propose(date,transcript,values) {
+    if (!values.length) return respond(date,transcript)
+    for(const [i,value] of values.entries()) {
+      const id = store.draft(date,value)
+      const buttons = [[{text:'Записать',callback_data:`save:${id}`},{text:'Отмена',callback_data:`cancel:${id}`}]]
+      if(value.kind==='expense') buttons.push(...[0,2].map(start=>categories.slice(start,start+2)
+        .map((text,j)=>({text,callback_data:`cat${start+j}:${id}`}))))
+      const hint = value.kind==='expense' ? '\nМожно сохранить с другой категорией кнопкой ниже.' : ''
+      const source = i===0 ? `«${transcript.slice(0,1000)}»\n\n` : ''
+      await send(`${source}${date} · ${i+1}/${values.length}\n${describe(value)}\nЗаписать?${hint}`,{inline_keyboard:buttons})
+    }
+  }
+  async function exportFile() {
+    const form = new FormData()
+    form.set('chat_id',String(owner))
+    form.set('document',new Blob([store.csv()],{type:'text/csv'}),`life-${localDate()}.csv`)
+    await call('sendDocument',form)
+  }
+  async function sendShortcut() {
+    const bytes = await readFile(new URL('./iphone/Жизнь.shortcut',import.meta.url))
+    const form = new FormData()
+    form.set('chat_id',String(owner))
+    form.set('document',new Blob([bytes],{type:'application/octet-stream'}),'Жизнь.shortcut')
+    form.set('caption',`1. Открой трекер → Настройки → Кнопка действия. Создай и скопируй подключение.
+2. Открой файл на iPhone и вставь строку при добавлении команды. Если файл не открылся, сохрани в «Файлы» → «На iPhone» и открой оттуда.
+3. Настройки iPhone → Кнопка действия → Быстрые команды → Жизнь.
+
+Удерживай кнопку и выбери «Голосом» или «Текстом». Проверь результат и нажми OK. Не пересылай настроенную команду.`)
+    form.set('reply_markup',JSON.stringify(keyboard))
+    return call('sendDocument',form)
+  }
+  async function handle(update) {
+    const cb = update.callback_query
+    const msg = cb?.message ?? update.message
+    if (msg?.chat?.type !== 'private' || msg.chat.id !== owner || (cb || msg).from?.id !== owner) return
+    if (cb) {
+      const [mode,id] = cb.data.split(':')
+      await call('answerCallbackQuery',{callback_query_id:cb.id})
+      const category = /^cat[0-3]$/.test(mode) ? categories[Number(mode.slice(3))] : undefined
+      const accepted = mode === 'save' || !!category
+      store.resolve(id,accepted,category)
+      return call('editMessageText',{chat_id:owner,message_id:msg.message_id,
+        text:`${msg.text.split('\nЗаписать?')[0]}\n\n${accepted?'✓ Записано':'Отменено'}${category?' · '+category:''}`})
+    }
+    const date = localDate()
+    if (msg.voice) {
+      if (msg.voice.duration > 120 || msg.voice.file_size > 8e6) return send('Отправьте голосовое до двух минут и 8 МБ.')
+      const {file_path} = await call('getFile',{file_id:msg.voice.file_id})
+      const res = await fetch(`https://api.telegram.org/file/bot${config.BOT_TOKEN}/${file_path}`,{signal:AbortSignal.timeout(20000)})
+      if (!res.ok) throw new Problem('Не удалось загрузить голосовое.')
+      const spoken = new Date(msg.date*1000)
+      const {transcript,values} = await coach.voice(Buffer.from(await res.arrayBuffer()),localTime(spoken))
+      return propose(localDate(spoken),transcript,values)
+    }
+    if (!msg.text) return send('Пришлите текст или голосовое сообщение.',keyboard)
+    const [cmd,...rest] = msg.text.trim().split(/\s+/)
+    switch(cmd) {
+      case '/start': return send('Привет! Это «Жизнь» — твой дневник и AI-коуч.\n\nЗаполняй день в трекере, задавай вопросы здесь или отправь голосовое: «Потратил 450 на продукты». Покажу запись для подтверждения.\n\nДля анализа записи и голосовые передаются в OpenRouter.',keyboard)
+      case '/week': {
+        const goals = store.get('goals',date).value
+        return send('Цели недели\n'+(goals.map(g=>`${g.done?'✓':'○'} ${g.text}`).join('\n') || 'Добавьте первую цель в трекере.'),keyboard)
+      }
+      case '/export': return exportFile()
+      case '/iphone': return sendShortcut()
+    }
+    if (!cmd.startsWith('/')) {
+      const sent = msg.date ? new Date(msg.date*1000) : new Date()
+      return propose(localDate(sent),msg.text,await coach.parseEntries(msg.text,localTime(sent)))
+    }
+    const q = cmd === '/ai' ? rest.join(' ') || prompts.day :
+      ({'/review':prompts.week,'/work':prompts.work,'/plan':prompts.plan,'/habits':prompts.habits})[cmd] || msg.text
+    return respond(date,q)
+  }
+  let notifying = false
+  async function remind(now = new Date()) {
+    if(notifying) return
+    const {enabled,time,weekly} = store.get('settings').value
+    const date = localDate(now)
+    notifying=true
+    try {
+      if (enabled && localTime(now)===time && store.meta('reminded') !== date) {
+        const items = missing(store.get('day',date).value)
+        if(items.length) await send(`Заполни день 🌅 Осталось: ${items.join(', ')}.`,keyboard)
+        store.setMeta('reminded',date)
+      }
+      if (weekly && now.getDay()===0 && localTime(now)>='22:00' && store.meta('weekly')!==date) {
+        const hasData = Object.keys(store.records('day',monday(date),date)).length>0
+        if (!hasData || !config.OPENROUTER_API_KEY) return
+        store.setMeta('weekly',date)
+        try { await respond(date,prompts.week) }
+        catch { await send('Не удалось получить итоги недели. Повтори командой /review.',keyboard) }
+      }
+    } finally { notifying=false }
+  }
+  const refreshMenu = () => call('setChatMenuButton',{menu_button:{type:'web_app',...open}})
+  async function start() {
+    const bot = await call('getMe')
+    if ((await call('getWebhookInfo')).url) throw new Problem('У бота уже настроен webhook. Остановите прежнюю интеграцию.')
+    await call('setMyCommands',{commands:Object.entries(commands).map(([command,description])=>({command,description}))})
+    await refreshMenu()
+    console.log('Telegram: https://t.me/'+bot.username)
+    setInterval(()=>remind().catch(()=>console.warn('Напоминание не доставлено')),30000)
+    for (;;) {
+      try {
+        const updates = await call('getUpdates',{offset:Number(store.meta('offset') || 0),timeout:25,allowed_updates:['message','callback_query']})
+        for (const update of updates) {
+          try { await handle(update) }
+          catch (e) {
+            await send(e instanceof Problem ? e.message : 'Ошибка обработки. Повторите запрос или проверьте настройки.').catch(()=>{})
+          }
+          store.setMeta('offset',update.update_id+1)
+        }
+      } catch(e) {
+        console.warn(e instanceof Problem ? e.message : 'Нет связи с Telegram')
+        await wait(5000)
+      }
+    }
+  }
+  return {start,exportFile,handle,remind,refreshMenu}
+}

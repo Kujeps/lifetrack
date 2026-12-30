@@ -1,0 +1,147 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createHmac } from 'node:crypto'
+import { authorized } from '../api.js'
+import { dayKey, openStore } from '../store.js'
+import { localDate, monday, shift, summary, mealsFor, stepMeals } from '../shared.js'
+import { createBot, describe } from '../bot.js'
+import { createCoach } from '../ai.js'
+
+const config = {TELEGRAM_USER_ID:'123', BOT_TOKEN:'test', OPENROUTER_API_KEY:'test',WEBAPP_URL:'https://example.org'}
+const date = localDate()
+const fixture = t => {
+  const db = openStore(':memory:')
+  t.after(()=>db.close())
+  return db
+}
+function signed(id, age=0) {
+  const params = new URLSearchParams({auth_date:String(Math.floor(Date.now()/1000)-age),user:JSON.stringify({id})})
+  const key = createHmac('sha256','WebAppData').update(config.BOT_TOKEN).digest()
+  const hash = createHmac('sha256',key).update(`auth_date=${params.get('auth_date')}\nuser=${params.get('user')}`).digest('hex')
+  params.set('hash',hash)
+  return params.toString()
+}
+test('Вход только для владельца и только по актуальным подписанным данным',()=>{
+  assert.equal(authorized(signed(123),config),true)
+  assert.equal(authorized(signed(456),config),false)
+  assert.equal(authorized(signed(123,86401),config),false)
+  assert.equal(authorized('',config),false)
+})
+test('Границы дат, ограничение целей и версия при одновременном вводе',t=>{
+  const db = fixture(t)
+  assert.equal(monday('2026-01-01'),'2025-12-29')
+  assert.equal(dayKey.safeParse(shift(date,1)).success,false)
+  assert.equal(dayKey.safeParse('2025-02-29').success,false)
+  const goal = {text:'Прогулка',done:false}
+  db.save({type:'goals',date,value:[goal],version:0})
+  assert.deepEqual(db.get('goals',monday(date)).value,[goal])
+  assert.deepEqual(db.get('goals',shift(monday(date),-1)).value,[])
+  assert.throws(()=>db.save({type:'goals',date,value:[],version:0}),/изменились/)
+  assert.throws(()=>db.save({type:'goals',date,value:Array(6).fill(goal),version:1}))
+})
+test('Питание: старые записи, отдельный ужин, быстрый счётчик, статистика и CSV',t=>{
+  const db = fixture(t)
+  const write = changes=>{
+    const {value,version} = db.get('day',date)
+    db.save({type:'day',date,value:{...value,...changes},version})
+    return db.snapshot(date).day.value
+  }
+  const old = write({meals:1,foodNote:'Без сахара'})
+  assert.deepEqual(mealsFor(old),{breakfast:'',lunch:null,dinner:null})
+  const dinner = write({mealDetails:{breakfast:null,lunch:null,dinner:'Рыба'}})
+  assert.equal(dinner.meals,1)
+  assert.equal(stepMeals(dinner,0),null)
+  const two = write(stepMeals(dinner,2))
+  assert.equal(two.meals,2)
+  assert.deepEqual(stepMeals(two,1).mealDetails,dinner.mealDetails)
+  const full = write({mealDetails:{...two.mealDetails,breakfast:'Каша',lunch:'Суп'}})
+  assert.equal(full.meals,3)
+  assert.equal(summary(db.snapshot(date).days,[date]).food,100)
+  assert.match(db.csv(),/Без сахара.*"Каша";"Суп";"Рыба"/)
+  assert.throws(()=>write({mealDetails:{...full.mealDetails,lunch:'а'.repeat(501)}}))
+})
+test('Зарядка и основная тренировка: независимые отметки, заметки и статистика',t=>{
+  const db = fixture(t)
+  const yesterday = shift(date,-1)
+  const {warmup,warmupNote,...oldDay} = db.get('day',yesterday).value
+  db.save({type:'day',date:yesterday,version:0,value:{...oldDay,workout:true,workoutNote:'Бег'}})
+  assert.equal(db.get('day',yesterday).value.warmup,null)
+  const entry = {kind:'warmup',text:'Растяжка 10 минут'}
+  assert.equal(describe(entry),'Зарядка: Растяжка 10 минут')
+  db.resolve(db.draft(date,entry),true)
+  const today = db.get('day',date).value
+  assert.equal(today.warmup,true)
+  assert.equal(today.workout,null)
+  const stats = ()=>summary(db.records('day',yesterday,date),[yesterday,date])
+  // Незавершённый день без отметки теперь исключён из знаменателя.
+  assert.equal(stats().warmup,100)
+  assert.equal(stats().training,100)
+  db.resolve(db.draft(date,{kind:'workout',text:'Плавание'}),true)
+  assert.equal(stats().warmup,100)
+  assert.equal(stats().training,100)
+  assert.match(db.csv(),/"Да";"Плавание".*"Да";"Растяжка 10 минут"/)
+  const {value,version} = db.get('day',date)
+  db.save({type:'day',date,version,value:{...value,warmup:false}})
+  assert.equal(stats().warmup,0)
+  assert.equal(db.get('day',date).value.warmupNote,entry.text)
+  assert.equal(stats().training,100)
+})
+test('Голосовые записи: отмена, однократное подтверждение, суммы и экспорт',t=>{
+  const db = fixture(t)
+  const income = {kind:'income',amount:300000,text:'работа'}
+  db.resolve(db.draft(date,income),false)
+  assert.equal(db.get('day',date).version,0)
+  for(const value of [income,{kind:'expense',amount:45000,text:'продукты'},{kind:'smoke',amount:5,time:'10:10'},
+    {kind:'drink',amount:2,text:'пиво, бутылки',time:'21:00'},{kind:'note',text:'=Строка "один"'},
+    {kind:'workout',text:'бег'},{kind:'goal',text:'зарядка'}]) {
+    const id = db.draft(date,value)
+    db.resolve(id,true)
+    assert.throws(()=>db.resolve(id,true))
+  }
+  const {days,goals} = db.snapshot(date)
+  assert.equal(goals.value[0].text,'зарядка')
+  assert.deepEqual(summary(days,[shift(date,-1),date]),{count:1, sleep:null, food:null,warmup:null,training:100,income:300000,expense:45000,hours:0,neo:0,cigarettes:5,drinks:1})
+  assert.match(db.csv(),/3000.*450.*продукты.*10:10 5.*21:00 2 пиво.*'=Строка ""один""/)
+})
+
+test('Бот: команды, голосовое → распознавание → подтверждение, AI-контекст и напоминание',async t=>{
+  const db = fixture(t)
+  const bot = createBot(db,createCoach(db,config),config)
+  const telegram = []
+  const requests = []
+  const replies = ['потратил 450 на продукты','{"kind":"expense","amount":450,"text":"продукты"}','План дня']
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    if(url.startsWith('https://openrouter.ai/')) {
+      requests.push(JSON.parse(options.body))
+      return Response.json({choices:[{message:{content:replies.shift()}}]})
+    }
+    if(url.includes('/file/bot')) return new Response('audio')
+    telegram.push([url.split('/').pop(),JSON.parse(options.body)])
+    return Response.json({result:{file_path:'test.ogg'}})
+  })
+  const from = {id:123}
+  const chat = {id:123,type:'private'}
+  const send = fields=>bot.handle({message:{chat,from,...fields}})
+  await send({text:'/start',from:{id:456}})
+  await send({text:'/start',chat:{...chat,type:'group'}})
+  assert.equal(telegram.length,0)
+  await send({text:'/start'})
+  assert.equal(telegram.at(-1)[1].reply_markup.inline_keyboard[0][0].web_app.url,config.WEBAPP_URL)
+  await send({text:'/week'})
+  assert.match(telegram.at(-1)[1].text,/Цели недели/)
+  await send({voice:{duration:4,file_id:'file'},date:Math.floor(Date.now()/1000)})
+  const proposal = telegram.at(-1)[1]
+  assert.match(proposal.text,/Расход: 450 ₽ продукты/)
+  assert.equal(db.get('day',date).version,0)
+  await bot.handle({callback_query:{from,id:'1',message:{chat,text:proposal.text,message_id:100},data:proposal.reply_markup.inline_keyboard[0][0].callback_data}})
+  assert.equal(db.get('day',date).value.money[0].amount,45000)
+  db.resolve(db.draft(shift(date,-14),{kind:'note',text:'старые данные'}),true)
+  await send({text:'/plan'})
+  assert.match(requests[2].messages.at(-1).content,/продукты/)
+  assert.doesNotMatch(requests[2].messages.at(-1).content,/старые данные/)
+  assert.equal(db.history(1)[0].answer,'План дня')
+  const now = new Date(`${date}T21:30:00`)
+  await bot.remind(now)
+  await bot.remind(now)
+  assert.equal(telegram.filter(([,p])=>p.text?.includes('Заполни день')).length,1)
+})

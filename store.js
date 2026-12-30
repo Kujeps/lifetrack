@@ -1,0 +1,170 @@
+import { DatabaseSync } from 'node:sqlite'
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import { blankDay, defaultSettings, expenses, habitCounts, localDate, localTime, mealFields, mealKeys, mealLabels, mealsFor, menuFor, monday, shift, sleepMinutes, total } from './shared.js'
+
+export class Problem extends Error {
+  constructor(message, status = 400) { super(message); this.status = status }
+}
+export const dayKey = z.iso.date().refine(d => d >= '1900-01-01' && d <= localDate())
+const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+const label = z.string().trim().min(1).max(200)
+const money = z.object({kind: z.enum(['income','expense']), amount: z.int().positive().max(1e11), text: z.string().max(200)})
+const price = z.int().min(0).max(1e11)
+const drink = z.object({time, amount: z.number().positive().max(100000), text: label,
+  cost:price.nullish(),addExpense:z.boolean().default(false)})
+const smoke = z.object({time, amount: z.int().positive().max(500),product:z.enum(['neo','cigarette']).default('cigarette')})
+const rating = z.int().min(1).max(5)
+const weight = z.number().positive().max(1000)
+const water = z.int().min(0).max(50000)
+const nutrient = z.number().nonnegative().max(5000)
+export const nutrition = z.object({kcal:z.number().positive().max(40000),protein:nutrient,fat:nutrient,carbs:nutrient,
+  assumptions:z.string().max(500).default('')})
+const day = z.object({
+  sleep: z.boolean().nullable(), meals: z.int().min(0).max(3), foodNote: z.string().max(500),
+  bedtime:time.nullish(),wake:time.nullish(),sleepQuality:rating.nullish(),water:water.nullish(),weight:weight.nullish(),
+  mood:rating.nullish(),energy:rating.nullish(),stress:rating.nullish(),closed:z.boolean().default(false),
+  hoursLogged:z.boolean().default(false),snacks:z.string().trim().max(500).default(''),nutrition:nutrition.nullish(),
+  mealDetails: z.record(z.enum(mealKeys),z.string().trim().max(500).nullable()).optional(),
+  warmup: z.boolean().nullable().default(null), warmupNote: z.string().max(500).default(''),
+  workout: z.boolean().nullable(), workoutNote: z.string().max(500),
+  hours: z.number().min(0).max(24), money: z.array(money).max(300),
+  drinks: z.array(drink).max(100), smoking: z.array(smoke).max(500), notes: z.string().max(5000)
+}).refine(d=>!d.bedtime || d.bedtime!==d.wake).transform(d=>d.mealDetails ? {...d,...mealFields(d.mealDetails)} : d)
+const packSize = z.int().min(1).max(500)
+const schemas = {
+  day, goals: z.array(z.object({text: label, done: z.boolean()})).max(5),
+  settings: z.object({enabled: z.boolean(), time,weekly:z.boolean().default(true),waterGoal:z.int().min(100).max(20000).default(2000),
+    neoPrice:price.positive().nullable().default(null),neoSize:packSize.default(20),
+    cigarettePrice:price.positive().nullable().default(null),cigaretteSize:packSize.default(20)})
+}
+const defaults = { day: blankDay, goals: () => [], settings: defaultSettings }
+export const edit = z.object({
+  date: dayKey, type: z.enum(['day','goals','settings']), version: z.int().nonnegative(), value: z.unknown()
+})
+export const action = z.discriminatedUnion('kind', [
+  money, drink.extend({kind: z.literal('drink')}), smoke.extend({kind: z.literal('smoke')}),
+  z.object({kind:z.literal('water'),amount:water.positive()}),
+  z.object({kind:z.literal('weight'),amount:weight}),
+  z.object({kind:z.enum(['mood','energy','stress','sleepQuality']),amount:rating}),
+  z.object({kind:z.enum(['bedtime','wake']),time}),
+  z.object({kind:z.enum([...mealKeys,'snacks']),text:label}),
+  z.object({kind: z.enum(['goal','note','warmup','workout']), text: label})
+])
+
+export function openStore(path) {
+  const db = new DatabaseSync(path)
+  db.exec(`PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS records(type TEXT, date TEXT, value TEXT, version INTEGER, PRIMARY KEY(type,date));
+    CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY, date TEXT, question TEXT, answer TEXT);
+    CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, date TEXT, value TEXT, expires INTEGER);
+    CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);`)
+  const meta = key => db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value
+  const setMeta = (key, value) => db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(key,String(value))
+  const key = (type, date) => type === 'settings' ? '' : type === 'goals' ? monday(date) : date
+  function get(type, date) {
+    const row = db.prepare('SELECT * FROM records WHERE type=? AND date=?').get(type, key(type,date))
+    if (!row) return {value:defaults[type](),version:0}
+    const value = JSON.parse(row.value)
+    return {value:type==='goals'?value:{...defaults[type](),...value},version:row.version}
+  }
+  function save({type, date, value, version}, estimate) {
+    const data = schemas[type].parse(value)
+    const old = get(type,date)
+    if (old.version !== version) throw new Problem('Данные уже изменились. Обновите экран и повторите ввод.',409)
+    if (type==='day') {
+      const sameMenu = JSON.stringify(menuFor(old.value))===JSON.stringify(menuFor(data))
+      data.nutrition = estimate ? nutrition.parse(estimate) : sameMenu ? old.value.nutrition : null
+    }
+    db.prepare('INSERT OR REPLACE INTO records VALUES (?,?,?,?)').run(type,key(type,date),JSON.stringify(data),version+1)
+  }
+  function records(type, start, end) {
+    const rows = db.prepare('SELECT date,value FROM records WHERE type=? AND date BETWEEN ? AND ? ORDER BY date').all(type,start,end)
+    return Object.fromEntries(rows.map(r => [r.date,JSON.parse(r.value)]))
+  }
+  const history = limit => db.prepare('SELECT * FROM chat ORDER BY id DESC LIMIT ?').all(limit).reverse()
+  function snapshot(date) {
+    const start = `${date.slice(0,7)}-01`
+    const end = shift(monday(date),6)
+    return {
+      today: localDate(), date, time: localTime(), zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      day: get('day',date), goals: get('goals',date), settings: get('settings'),
+      days: records('day',shift(start,-14),end), weeks: records('goals',monday(start),end), history: history(30)
+    }
+  }
+  function draft(date, value) {
+    const id = randomUUID()
+    db.prepare('DELETE FROM drafts WHERE expires<=?').run(Date.now())
+    db.prepare('INSERT INTO drafts VALUES(?,?,?,?)').run(id,date,JSON.stringify(action.parse(value)),Date.now()+1800000)
+    return id
+  }
+  function resolve(id, accept, category) {
+    const row = db.prepare('SELECT * FROM drafts WHERE id=? AND expires>?').get(id,Date.now())
+    if (!row) throw new Problem('Запись уже обработана или истекло время подтверждения.')
+    applyEntries(row.date,accept?[JSON.parse(row.value)]:[],id,category)
+  }
+  function applyEntries(date, entries, draftId, category) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      if (draftId && !db.prepare('DELETE FROM drafts WHERE id=?').run(draftId).changes)
+        throw new Problem('Запись уже обработана.')
+      for (const entry of entries) {
+        const a = action.parse(entry)
+        const type = a.kind === 'goal' ? 'goals' : 'day'
+        const {value, version} = get(type,date)
+        switch (a.kind) {
+          case 'goal':
+            if (value.length >= 5) throw new Problem('На этой неделе уже 5 целей.')
+            value.push({text:a.text,done:false}); break
+          case 'income': case 'expense': value.money.push({...a,text:category??a.text}); break
+          case 'drink': value.drinks.push(a); break
+          case 'smoke': value.smoking.push(a); break
+          case 'water': value.water = (value.water??0)+a.amount; break
+          case 'weight': case 'mood': case 'energy': case 'stress': case 'sleepQuality':
+            value[a.kind] = a.amount; break
+          case 'bedtime': case 'wake': value[a.kind] = a.time; break
+          case 'breakfast': case 'lunch': case 'dinner':
+            value.mealDetails = mealsFor(value)
+            value.mealDetails[a.kind] = [value.mealDetails[a.kind],a.text].filter(Boolean).join(', ')
+            break
+          case 'snacks': value.snacks = [value.snacks,a.text].filter(Boolean).join(', '); break
+          case 'note': value.notes = [value.notes,a.text].filter(Boolean).join('\n'); break
+          case 'warmup': case 'workout': {
+            const note = `${a.kind}Note`
+            value[a.kind] = true
+            value[note] = [value[note],a.text].filter(Boolean).join('\n')
+            break
+          }
+        }
+        save({type,date,value,version})
+      }
+      db.exec('COMMIT')
+    } catch (e) { db.exec('ROLLBACK'); throw e }
+  }
+  function csv() {
+    const rows = [['Дата','Сон в окне','Приёмы пищи','Питание','Основная тренировка','Описание тренировки','Часы','Доход ₽','Расход ₽','Операции','Сигареты','Курение','Алкоголь','Заметки','Цели недели',...Object.values(mealLabels),'Зарядка','Описание зарядки']]
+    rows[0].push('Заснул','Проснулся','Сон, мин','Качество сна','Вода, мл','Вес, кг','Настроение','Энергия','Стресс','Перекусы',
+      '≈ ккал','≈ Белки, г','≈ Жиры, г','≈ Углеводы, г','Стики NEO','День завершён')
+    const days = records('day','',localDate())
+    const weeks = records('goals','',localDate())
+    const yes = b => b === null ? '' : b ? 'Да' : 'Нет'
+    const list = entries => entries.map(e=>`${e.time} ${e.amount} ${e.text || (e.product==='neo'?'NEO':'сиг.')}${e.cost!=null?` · ${e.cost/100} ₽${e.addExpense?' (в расходах)':''}`:''}`).join('; ')
+    for (const date of [...new Set([...Object.keys(days),...Object.keys(weeks)])].sort()) {
+      const d = days[date]
+      const goals = (weeks[monday(date)] || []).map(g => `${g.done ? '✓':'○'} ${g.text}`).join('; ')
+      const counts = habitCounts(d)
+      const cells = d ? [yes(d.sleep),d.meals||d.closed?d.meals:'',d.foodNote,yes(d.workout),d.workoutNote,d.hours,
+        total(d.money,'income')/100,expenses(d)/100,
+        d.money.map(e=>`${e.kind==='income'?'Доход':'Расход'} ${e.amount/100} ${e.text}`).join('; '),
+        counts[1],list(d.smoking),list(d.drinks),d.notes] : Array(13).fill('')
+      rows.push([date,...cells,goals,...mealKeys.map(k=>d?.mealDetails?.[k]===''?'Да':d?.mealDetails?.[k]??''),
+        yes(d?.warmup??null),d?.warmupNote??'',d?.bedtime,d?.wake,d&&sleepMinutes(d),d?.sleepQuality,d?.water,d?.weight,
+        d?.mood,d?.energy,d?.stress,d?.snacks,d?.nutrition?.kcal,d?.nutrition?.protein,d?.nutrition?.fat,d?.nutrition?.carbs,counts[0],d?yes(!!d.closed):''])
+    }
+    const cell = s => `"${/^\s*[+=@-]/.test(s) ? "'" : ''}${String(s??'').replaceAll('"','""')}"`
+    return '\ufeff'+rows.map(row=>row.map(cell).join(';')).join('\r\n')
+  }
+  return {get,save,snapshot,records,history,draft,resolve,applyEntries,csv,meta,setMeta,
+    log: (date,q,a) => db.prepare('INSERT INTO chat(date,question,answer) VALUES(?,?,?)').run(date,q,a),
+    close: () => db.close()}
+}
