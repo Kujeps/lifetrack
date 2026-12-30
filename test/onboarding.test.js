@@ -80,7 +80,8 @@ test('Первое открытие Mini App просит пояс, даты и�
   assert.equal(changed.today, localDate(new Date(), 'Asia/Tokyo'))
   assert.equal(changed.date, changed.today)
   const owner = await post('state', signed(123), {date})
-  assert.equal(owner.needsTimezone, true)
+  assert.equal(owner.needsTimezone, false)
+  assert.equal(owner.zone, process.env.TZ || 'Europe/Samara')
   assert.equal(owner.day.value.notes, 'дневник владельца')
 })
 

@@ -96,7 +96,7 @@ export function handler(app) {
         case '/api/save': {
           const saved = edit.parse({...input, date})
           userStore.save(saved)
-          if (saved.type === 'accounts') await userStore.refreshMarket({force:true})
+          if (saved.type === 'accounts') await userStore.refreshMarket({force:true}).catch(()=>{})
           break
         }
         case '/api/crypto': await userStore.refreshMarket({force:true}); break

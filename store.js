@@ -173,6 +173,8 @@ export function openStore(path, userId) {
     const uid = userIdOf(userId)
     const saved = db.prepare('SELECT 1 FROM records WHERE user_id=? AND type=? AND date=?').get(uid, 'accounts', '')
     if (!saved) db.prepare('INSERT INTO records VALUES (?,?,?,?,?)').run(uid, 'accounts', '', JSON.stringify(ownerAccounts()), 0)
+    const zone = db.prepare('SELECT timezone FROM users WHERE id=?').get(uid)?.timezone
+    if (!validZone(zone)) db.prepare('UPDATE users SET timezone=? WHERE id=?').run(process.env.TZ || 'Europe/Samara', uid)
   }
   const goalTypes = new Set(['goals','monthGoals','yearGoals'])
   const key = (type, date) => type === 'settings' || type === 'accounts' ? '' : type === 'goals' ? monday(date) : type === 'monthGoals' ? date.slice(0,7) : type === 'yearGoals' ? date.slice(0,4) : date
