@@ -265,6 +265,45 @@ function IPhoneSetup() {
   </details>
 }
 
+function patchItem(accounts, id, next) {
+  return {...accounts, items:accounts.items.map(item=>item.id===id?{...item,...next}:item)}
+}
+function patchWallet(accounts, id, next) {
+  return {...accounts, wallets:accounts.wallets.map(wallet=>wallet.id===id?{...wallet,...next}:wallet)}
+}
+function RubFields({item, child, accounts, setAccounts}) {
+  return <>
+    {child && <label>Название счёта
+      <input value={item.name} maxLength={40} onChange={e=>setAccounts(patchItem(accounts,item.id,{name:e.target.value}))}/>
+    </label>}
+    <label>{item.id==='card'?'На карте, ₽':`${item.name}, ₽`}
+      <input type="number" step="0.01" inputMode="decimal" value={item.balance}
+        onChange={e=>setAccounts(patchItem(accounts,item.id,{balance:e.target.value}))}/>
+    </label>
+  </>
+}
+function CryptoFields({wallet, child, accounts, setAccounts}) {
+  const addresses = wallet.addresses?.length ? wallet.addresses : [wallet.address||'']
+  const setWallet = next => setAccounts(patchWallet(accounts,wallet.id,next))
+  return <>
+    {child ? <label>Название кошелька
+      <input value={wallet.name} maxLength={40} onChange={e=>setWallet({name:e.target.value})}/>
+    </label> : <b>{wallet.name}</b>}
+    {(wallet.coins||[]).map(coin=><label key={coin.asset}>{coin.asset}
+      <input inputMode="decimal" value={coin.amount} onChange={e=>setWallet({coins:wallet.coins.map(row=>row.asset===coin.asset?{...row,amount:e.target.value}:row)})}/>
+    </label>)}
+    {addresses.map((address,index)=><label key={`${wallet.id}-addr-${index}`}>Публичный адрес
+      <input value={address} maxLength={90} placeholder="BTC, TRON или 0x" onChange={e=>{
+        const next = [...addresses]
+        next[index] = e.target.value
+        setWallet({addresses:next, address:next[0]||''})
+      }}/>
+    </label>)}
+    <button type="button" className="link" onClick={()=>setWallet({addresses:[...addresses,'']})}>Добавить адрес</button>
+    {wallet.id==='bybit'&&<p>Баланс Bybit лучше вести командами бота: адрес пополнения не равен биржевому счёту.</p>}
+  </>
+}
+
 function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
   const {key,index,kind} = modal
   const day = state.day.value
@@ -285,6 +324,10 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
     return {...data, items:data.items.map(item=>({...item,balance:item.balance/100}))}
   })
   const money = key==='money', drinks = key==='drinks', smoke = key==='smoking'
+  const focusId = key==='accounts' ? kind : null
+  const focusItem = focusId ? accounts.items.find(item=>item.id===focusId) : null
+  const focusWallet = focusId ? accounts.wallets.find(wallet=>wallet.id===focusId) : null
+  const focusName = focusItem ? (focusItem.id==='card'?'На карте':focusItem.name) : focusWallet?.name
   const list = day[key]
   const dialog = useRef()
   useEffect(()=>{dialog.current.showModal()},[])
@@ -333,62 +376,34 @@ function Editor({modal,state,save,go,open,close,exportFile,busy,warning}) {
   }
   return <dialog ref={dialog} onCancel={close} onClick={e=>{if(e.target===dialog.current)close()}}>
     <form className="stack" onSubmit={submit}>
-      <div className="row spread"><h2>{types[key]}</h2><button type="button" className="close" aria-label="Закрыть" onClick={close}><X size={21}/></button></div>
+      <div className="row spread"><h2>{focusName || types[key]}</h2><button type="button" className="close" aria-label="Закрыть" onClick={close}><X size={21}/></button></div>
       {warning}
       {key in healthTitles ? <HealthForm field={key} day={day}/> :
         key==='calendar' ? <label>Дата<input type="date" name="date" defaultValue={state.date} min="1900-01-01" max={state.today} required/></label> :
         key==='accounts' ? <>
-          <p>Рубли впиши как есть. Крипту держи в монетах: USDT, BTC и другие. Для автосверки укажи только публичный адрес, без сид-фразы.</p>
-          {accountGroups(accounts).map(group=><div className="accountEdit" key={group.id}>
-            <label>{group.id==='card'?'На карте, ₽':`${group.name}, ₽`}
-              <input type="number" step="0.01" inputMode="decimal" value={group.balance}
-                onChange={e=>setAccounts({...accounts,items:accounts.items.map(item=>item.id===group.id?{...item,balance:e.target.value}:item)})}/>
-            </label>
-            {group.children.map(child=><div className="accountChild" key={child.id}>
-              <label>{child.name}, ₽
-                <input type="number" step="0.01" inputMode="decimal" value={child.balance}
-                  onChange={e=>setAccounts({...accounts,items:accounts.items.map(item=>item.id===child.id?{...item,balance:e.target.value}:item)})}/>
-              </label>
-              <label>Название счёта
-                <input value={child.name} maxLength={40} onChange={e=>setAccounts({...accounts,items:accounts.items.map(item=>item.id===child.id?{...item,name:e.target.value}:item)})}/>
-              </label>
+          {focusItem || focusWallet ? <>
+            <p>{focusWallet?'Монеты и публичный адрес только этого кошелька. Сид-фразу не указывай.':'Измени сумму только этого счёта.'}</p>
+            <div className="accountEdit">
+              {focusItem ? <RubFields item={focusItem} child={!!focusItem.parent} accounts={accounts} setAccounts={setAccounts}/>
+                : <CryptoFields wallet={focusWallet} child={!!focusWallet.parent} accounts={accounts} setAccounts={setAccounts}/>}
+            </div>
+          </> : <>
+            <p>Рубли впиши как есть. Крипту держи в монетах: USDT, BTC и другие. Для автосверки укажи только публичный адрес, без сид-фразы.</p>
+            {accountGroups(accounts).map(group=><div className="accountEdit" key={group.id}>
+              <RubFields item={group} accounts={accounts} setAccounts={setAccounts}/>
+              {group.children.map(child=><div className="accountChild" key={child.id}>
+                <RubFields item={child} child accounts={accounts} setAccounts={setAccounts}/>
+              </div>)}
+              {group.id==='card'&&<button type="button" className="link" onClick={()=>setAccounts({...accounts,items:[...accounts.items,{id:`save-${Date.now()}`,name:'Накопительный счёт',balance:0,parent:'card'}]})}>Добавить накопительный счёт</button>}
             </div>)}
-            {group.id==='card'&&<button type="button" className="link" onClick={()=>setAccounts({...accounts,items:[...accounts.items,{id:`save-${Date.now()}`,name:'Накопительный счёт',balance:0,parent:'card'}]})}>Добавить накопительный счёт</button>}
-          </div>)}
-          {walletGroups(accounts).map(group=><div className="accountEdit" key={group.id}>
-            <b>{group.name}</b>
-            {(group.coins||[]).map(coin=><label key={coin.asset}>{coin.asset}
-              <input inputMode="decimal" value={coin.amount} onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===group.id?{...wallet,coins:wallet.coins.map(row=>row.asset===coin.asset?{...row,amount:e.target.value}:row)}:wallet)})}/>
-            </label>)}
-            {(group.addresses?.length?group.addresses:[group.address||'']).map((address,index)=><label key={`${group.id}-addr-${index}`}>Публичный адрес
-              <input value={address} maxLength={90} placeholder="BTC, TRON или 0x" onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>{
-                if(wallet.id!==group.id) return wallet
-                const addresses = [...(wallet.addresses?.length?wallet.addresses:[wallet.address||''])]
-                addresses[index] = e.target.value
-                return {...wallet, addresses, address:addresses[0]||''}
-              })})}/>
-            </label>)}
-            <button type="button" className="link" onClick={()=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===group.id?{...wallet,addresses:[...(wallet.addresses?.length?wallet.addresses:[wallet.address||'']), '']}:wallet)})}>Добавить адрес</button>
-            {group.children.map(child=><div className="accountChild" key={child.id}>
-              <label>Название кошелька
-                <input value={child.name} maxLength={40} onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===child.id?{...wallet,name:e.target.value}:wallet)})}/>
-              </label>
-              {(child.coins||[]).map(coin=><label key={coin.asset}>{coin.asset}
-                <input inputMode="decimal" value={coin.amount} onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===child.id?{...wallet,coins:wallet.coins.map(row=>row.asset===coin.asset?{...row,amount:e.target.value}:row)}:wallet)})}/>
-              </label>)}
-              {(child.addresses?.length?child.addresses:[child.address||'']).map((address,index)=><label key={`${child.id}-addr-${index}`}>Публичный адрес
-                <input value={address} maxLength={90} placeholder="BTC, TRON или 0x" onChange={e=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>{
-                  if(wallet.id!==child.id) return wallet
-                  const addresses = [...(wallet.addresses?.length?wallet.addresses:[wallet.address||''])]
-                  addresses[index] = e.target.value
-                  return {...wallet, addresses, address:addresses[0]||''}
-                })})}/>
-              </label>)}
-              <button type="button" className="link" onClick={()=>setAccounts({...accounts,wallets:accounts.wallets.map(wallet=>wallet.id===child.id?{...wallet,addresses:[...(wallet.addresses?.length?wallet.addresses:[wallet.address||'']), '']}:wallet)})}>Добавить адрес</button>
+            {walletGroups(accounts).map(group=><div className="accountEdit" key={group.id}>
+              <CryptoFields wallet={group} accounts={accounts} setAccounts={setAccounts}/>
+              {group.children.map(child=><div className="accountChild" key={child.id}>
+                <CryptoFields wallet={child} child accounts={accounts} setAccounts={setAccounts}/>
+              </div>)}
+              {group.id==='trust'&&<button type="button" className="link" onClick={()=>setAccounts({...accounts,wallets:[...accounts.wallets,{id:`w-${Date.now()}`,name:'Копилка',parent:'trust',coins:[{asset:'USDT',amount:'0'}],address:'',addresses:[]}]})}>Добавить кошелёк Trust</button>}
             </div>)}
-            {group.id==='trust'&&<button type="button" className="link" onClick={()=>setAccounts({...accounts,wallets:[...accounts.wallets,{id:`w-${Date.now()}`,name:'Копилка',parent:'trust',coins:[{asset:'USDT',amount:'0'}],address:'',addresses:[]}]})}>Добавить кошелёк Trust</button>}
-            {group.id==='bybit'&&<p>Баланс Bybit лучше вести командами бота: адрес пополнения не равен биржевому счёту.</p>}
-          </div>)}
+          </>}
         </> : key==='settings' ? <>
           {!state.demo&&<IPhoneSetup/>}
           <label className="row spread"><Bell size={20}/>Напоминать в Telegram<input type="checkbox" checked={settings.enabled} onChange={e=>setSettings({...settings,enabled:e.target.checked})}/></label>
@@ -524,7 +539,7 @@ function App() {
         {tab===0?<Diary {...common}/>:tab===1?<Goals {...common}/>:tab===2?<Finance {...common}/>:tab===3?<Stats {...common}/>:<Coach {...common}/>}
       </article>
     </main>
-    {modal&&<Editor key={`${modal.key}-${modal.index}`} {...common} modal={modal} close={()=>{setModal(null);setError('')}} exportFile={()=>run('export')} warning={warning}/>}
+    {modal&&<Editor key={`${modal.key}-${modal.index}-${modal.kind||''}`} {...common} modal={modal} close={()=>{setModal(null);setError('')}} exportFile={()=>run('export')} warning={warning}/>}
   </>
 }
 createRoot(document.getElementById('root')).render(<App/>)

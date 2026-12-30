@@ -114,7 +114,7 @@ export default function Finance({state, openOn, open, busy, syncCrypto}) {
           </>}
           {walletAddresses(detail.item).map(address => <p className="accountAddress" key={address}>{address}</p>)}
         </>}
-        <button type="button" className="link" onClick={() => {setPicked(null); open('accounts')}}>Изменить счета</button>
+        <button type="button" className="link" onClick={() => {setPicked(null); open('accounts', null, detail.id)}}>Изменить</button>
       </div>
     </div>}
     <div className="choice financePeriods">{periods.map(([id, label]) =>
