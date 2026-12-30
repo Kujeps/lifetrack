@@ -98,7 +98,7 @@ drinks в сводке — число случаев. Содержимое дн�
   }
   async function voice(buffer, time) {
     const transcript = await chat([{role:'user',content:[
-      {type:'text',text:'Точно расшифруй русскую речь. Верни только текст, при тишине верни «?».'},
+      {type:'text',text:'Точно расшифруй всю русскую речь до конца записи. Не обрывай фразу и не пропускай хвост. Верни только текст, при тишине верни «?».'},
       {type:'input_audio',input_audio:{data:buffer.toString('base64'),format:'ogg'}}
     ]}])
     return {transcript,values:await parseEntries(transcript,time)}
