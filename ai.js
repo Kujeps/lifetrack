@@ -112,11 +112,14 @@ drinks в сводке — число случаев. Содержимое дн�
     if (!result.success) throw new Problem('Не удалось оценить КБЖУ. Уточните блюда и размер порций.')
     return result.data
   }
-  async function voice(buffer, time) {
-    const transcript = await chat([{role:'user',content:[
+  async function hear(buffer) {
+    return chat([{role:'user',content:[
       {type:'text',text:'Точно расшифруй всю русскую речь до конца записи. Не обрывай фразу и не пропускай хвост. Верни только текст, при тишине верни «?».'},
       {type:'input_audio',input_audio:{data:buffer.toString('base64'),format:'ogg'}}
     ]}])
+  }
+  async function voice(buffer, time) {
+    const transcript = await hear(buffer)
     return {transcript,values:await parseEntries(transcript,time)}
   }
   async function parseEntries(transcript,time) {
@@ -188,5 +191,5 @@ warmup — сделанная зарядка, workout — выполненная
       return parsed.data
     })
   }
-  return {ask,voice,parseEntries,estimate}
+  return {ask,voice,hear,parseEntries,estimate}
 }

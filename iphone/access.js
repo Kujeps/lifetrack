@@ -2,7 +2,7 @@ import {createHash,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto'
 import {z} from 'zod'
 import {describe} from '../bot.js'
 import {action,Problem} from '../store.js'
-import {localDate,localTime} from '../shared.js'
+import {financeQuestion,localDate,localTime} from '../shared.js'
 
 const hash = (url,key)=>createHash('sha256').update(`${url}\n${key}`).digest()
 const entries = z.array(action).max(10)
@@ -42,6 +42,8 @@ export function createQuickInput({config,store,coach},now=Date.now) {
     if(requests.length>=10) throw new Problem('Слишком много запросов. Подожди минуту.',429)
     requests.push(stamp)
     const date = localDate(new Date(stamp))
+    const answer = financeQuestion(text, store.records('day','0000-01-01','9999-12-31'), date)
+    if (answer) return {id:'', message: answer}
     const values = entries.parse(await coach.parseEntries(text,localTime(new Date(stamp))))
     requireKey(header)
     if(!values.length) throw new Problem('Не нашёл запись. Например: «Выпил 250 мл воды».')

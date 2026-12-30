@@ -1,6 +1,6 @@
 import { setTimeout as wait } from 'node:timers/promises'
 import { readFile } from 'node:fs/promises'
-import { activities, feelings, financeCatalog, localDate, localTime, mealLabels, missing, monday, products, prompts } from './shared.js'
+import { activities, feelings, financeCatalog, financeQuestion, localDate, localTime, mealLabels, missing, monday, products, prompts } from './shared.js'
 import { Problem } from './store.js'
 
 const commands = {
@@ -37,7 +37,16 @@ export function createBot(store, coach, config) {
     return (await response.json()).result
   }
   const send = (text,reply_markup) => call('sendMessage',{chat_id:owner,text,reply_markup})
+  const allDays = () => store.records('day','0000-01-01','9999-12-31')
+  async function replyFinance(date, text) {
+    const answer = financeQuestion(text, allDays(), date)
+    if (!answer) return false
+    store.log(date, text, answer)
+    await send(answer, keyboard)
+    return true
+  }
   async function respond(date,question) {
+    if (await replyFinance(date, question)) return
     const answer = await coach.ask(date,question)
     for (let i=0;i<answer.length;i+=3900) await send(answer.slice(i,i+3900))
   }
@@ -108,8 +117,10 @@ export function createBot(store, coach, config) {
       const res = await fetch(`https://api.telegram.org/file/bot${config.BOT_TOKEN}/${file_path}`,{signal:AbortSignal.timeout(20000)})
       if (!res.ok) throw new Problem('Не удалось загрузить голосовое.')
       const spoken = new Date(msg.date*1000)
-      const {transcript,values} = await coach.voice(Buffer.from(await res.arrayBuffer()),localTime(spoken))
-      return propose(localDate(spoken),transcript,values)
+      const audio = Buffer.from(await res.arrayBuffer())
+      const transcript = await coach.hear(audio)
+      if (await replyFinance(localDate(spoken), transcript)) return
+      return propose(localDate(spoken),transcript,await coach.parseEntries(transcript,localTime(spoken)))
     }
     if (!msg.text) return send('Пришлите текст или голосовое сообщение.',keyboard)
     const [cmd,...rest] = msg.text.trim().split(/\s+/)
@@ -124,6 +135,7 @@ export function createBot(store, coach, config) {
     }
     if (!cmd.startsWith('/')) {
       const sent = msg.date ? new Date(msg.date*1000) : new Date()
+      if (await replyFinance(localDate(sent), msg.text)) return
       return propose(localDate(sent),msg.text,await coach.parseEntries(msg.text,localTime(sent)))
     }
     const q = cmd === '/ai' ? rest.join(' ') || prompts.day :

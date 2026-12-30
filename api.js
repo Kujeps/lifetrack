@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { extname } from 'node:path'
 import { z } from 'zod'
 import { dayKey, edit, Problem } from './store.js'
-import { localDate } from './shared.js'
+import { financeQuestion, localDate } from './shared.js'
 import { createQuickInput } from './iphone/access.js'
 
 export function authorized(raw, config) {
@@ -85,10 +85,14 @@ export function handler(app) {
           store.save({type:'day',date,value,version},estimate)
           break
         }
-        case '/api/ask':
+        case '/api/ask': {
+          const question = z.string().trim().min(1).max(2500).parse(input.question)
+          const answer = financeQuestion(question, store.records('day','0000-01-01','9999-12-31'), date)
+          if (answer) { store.log(date, question, answer); break }
           if (demo) throw new Problem('В деморежиме AI отключён. Откройте трекер в Telegram.')
-          await coach.ask(date,z.string().trim().min(1).max(2500).parse(input.question))
+          await coach.ask(date, question)
           break
+        }
         case '/api/export':
           if (!demo) { await app.bot.exportFile(); return res.end('{}') }
           return res.end(JSON.stringify({csv:store.csv()}))

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { authorized } from '../api.js'
 import { dayKey, openStore } from '../store.js'
-import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, sortFinance, classifyMoney, defaultAccounts, accountTotal, accountGroups, parseCrypto, applyCrypto, fromUnits, detectChain, walletAddresses, investValue, normalizeAccounts } from '../shared.js'
+import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, financeQuestion, sortFinance, classifyMoney, defaultAccounts, accountTotal, accountGroups, parseCrypto, applyCrypto, fromUnits, detectChain, walletAddresses, investValue, normalizeAccounts } from '../shared.js'
 import { createBot, describe } from '../bot.js'
 import { createCoach } from '../ai.js'
 
@@ -64,6 +64,19 @@ test('Финансы: журнал, категории, период и сорт
   assert.equal(classifyMoney({kind:'income',amount:1,text:'возврат долга'}).subcategory,'Возврат')
   assert.equal(sortFinance(current,'amountDesc')[0].amount,100000)
   assert.equal(sortFinance(current,'dateAsc')[0].date,'2026-12-02')
+})
+test('Вопросы о тратах считаются локально по категории и периоду',()=>{
+  const days = {
+    '2026-03-02': {money:[{kind:'expense',amount:300000,text:'заправка'},{kind:'expense',amount:50000,text:'парковка'},{kind:'expense',amount:80000,text:'такси'}], drinks:[]},
+    '2026-12-10': {money:[{kind:'expense',amount:45000,text:'продукты'},{kind:'expense',amount:120000,text:'бензин'}], drinks:[]},
+    '2025-12-10': {money:[{kind:'expense',amount:99900,text:'продукты'}], drinks:[]}
+  }
+  assert.match(financeQuestion('сколько я потратил на машину за год', days, '2026-12-30'), /на машину: 4\s?700 ₽/)
+  assert.match(financeQuestion('сколько я потратил на бензин за год', days, '2026-12-30'), /на бензин: 4\s?200 ₽/)
+  assert.match(financeQuestion('сколько я потратил на продукты за год', days, '2026-12-30'), /на продукты: 450 ₽/)
+  assert.match(financeQuestion('сколько ушло на еду в декабре', days, '2026-12-30'), /декабрь 2026/)
+  assert.equal(financeQuestion('потратил 3000 на бензин', days, '2026-12-30'), null)
+  assert.match(financeQuestion('сколько потратил на продукты за прошлый год', days, '2026-12-30'), /999 ₽/)
 })
 test('Счета: общий баланс, карта с накоплениями и сохранение',t=>{
   const db = fixture(t)
@@ -260,6 +273,10 @@ test('Бот: команды, голосовое → распознавание 
   assert.match(telegram.at(-1)[1].text,/Цели недели/)
   assert.match(telegram.at(-1)[1].text,/Цели месяца/)
   assert.match(telegram.at(-1)[1].text,/Цели года/)
+  db.applyEntries(shift(date,-1),[{kind:'expense',amount:300000,text:'заправка'}])
+  await send({text:'сколько я потратил на бензин за год'})
+  assert.match(telegram.at(-1)[1].text,/на бензин: 3\s?000 ₽/)
+  assert.equal(requests.length,0)
   await send({voice:{duration:4,file_id:'file'},date:Math.floor(Date.now()/1000)})
   const proposal = telegram.at(-1)[1]
   assert.match(proposal.text,/Расход: 450 ₽ продукты Еда \/ Продукты/)

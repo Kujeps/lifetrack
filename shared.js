@@ -566,6 +566,129 @@ export function financeSeries(rows, start, end, bucket = 'day') {
     points.push({key: date, ...financeTotals(rows.filter(row => row.date === date))})
   return points
 }
+const foldAsk = text => String(text || '').toLowerCase().replaceAll('ё', 'е')
+const rubAsk = amount => `${(amount / 100).toLocaleString('ru')} ₽`
+const askMonths = [
+  ['январ', 1, 'январь'], ['феврал', 2, 'февраль'], ['март', 3, 'март'], ['апрел', 4, 'апрель'],
+  ['ма[йяе]', 5, 'май'], ['июн', 6, 'июнь'], ['июл', 7, 'июль'], ['август', 8, 'август'],
+  ['сентябр', 9, 'сентябрь'], ['октябр', 10, 'октябрь'], ['ноябр', 11, 'ноябрь'], ['декабр', 12, 'декабрь']
+]
+const askTargets = [
+  [/бензин|топлив|заправ|азс|дизел/, {kind:'expense', category:'Транспорт', subcategory:'Топливо', title:'бензин'}],
+  [/такси|uber|яндекс.?го/, {kind:'expense', category:'Транспорт', subcategory:'Такси', title:'такси'}],
+  [/метро|автобус|трамва|проездн|общественн/, {kind:'expense', category:'Транспорт', subcategory:'Общественный', title:'общественный транспорт'}],
+  [/машин|автомобил|парковк|(^|[^а-я])авто([^а-я]|$)/, {kind:'expense', car:true, title:'машину'}],
+  [/транспорт/, {kind:'expense', category:'Транспорт', title:'транспорт'}],
+  [/продукт|магазин|пятероч|магнит|лент[аеуы]|ашан|перекресток/, {kind:'expense', category:'Еда', subcategory:'Продукты', title:'продукты'}],
+  [/кафе|ресторан|кофейн|столов/, {kind:'expense', category:'Еда', subcategory:'Кафе', title:'кафе'}],
+  [/доставк|яндекс.?еда/, {kind:'expense', category:'Еда', subcategory:'Доставка', title:'доставку'}],
+  [/перекус|снек/, {kind:'expense', category:'Еда', subcategory:'Перекусы', title:'перекусы'}],
+  [/еда|питани|поесть/, {kind:'expense', category:'Еда', title:'еду'}],
+  [/аренда|квартир|ипотек/, {kind:'expense', category:'Жильё', subcategory:'Аренда', title:'аренду'}],
+  [/коммунал|жкх|квартплат|электри/, {kind:'expense', category:'Жильё', subcategory:'Коммуналка', title:'коммуналку'}],
+  [/быт|порошок/, {kind:'expense', category:'Жильё', subcategory:'Быт', title:'быт'}],
+  [/жилье|квартир/, {kind:'expense', category:'Жильё', title:'жильё'}],
+  [/аптек|лекар/, {kind:'expense', category:'Здоровье', subcategory:'Аптека', title:'аптеку'}],
+  [/врач|клиник|стомат/, {kind:'expense', category:'Здоровье', subcategory:'Врачи', title:'врачей'}],
+  [/спорт|зал|фитнес/, {kind:'expense', category:'Здоровье', subcategory:'Спорт', title:'спорт'}],
+  [/здоров/, {kind:'expense', category:'Здоровье', title:'здоровье'}],
+  [/нео|стик/, {kind:'expense', category:'Привычки', subcategory:'NEO', title:'NEO'}],
+  [/сигар/, {kind:'expense', category:'Привычки', subcategory:'Сигареты', title:'сигареты'}],
+  [/пиво|вино|алко|водк|коньяк|виски|алкогол/, {kind:'expense', category:'Привычки', subcategory:'Алкоголь', title:'алкоголь'}],
+  [/привыч/, {kind:'expense', category:'Привычки', title:'привычки'}],
+  [/телефон|мобил|мтс|билайн|мегафон|теле2/, {kind:'expense', category:'Связь', subcategory:'Телефон', title:'телефон'}],
+  [/интернет/, {kind:'expense', category:'Связь', subcategory:'Интернет', title:'интернет'}],
+  [/подписк|netflix|spotify|кинопоиск/, {kind:'expense', category:'Связь', subcategory:'Подписки', title:'подписки'}],
+  [/связ/, {kind:'expense', category:'Связь', title:'связь'}],
+  [/одежд|обув/, {kind:'expense', category:'Покупки', subcategory:'Одежда', title:'одежду'}],
+  [/техник|ноут|гаджет/, {kind:'expense', category:'Покупки', subcategory:'Техника', title:'технику'}],
+  [/для дома|мебел|посуд/, {kind:'expense', category:'Покупки', subcategory:'Для дома', title:'дом'}],
+  [/покупк/, {kind:'expense', category:'Покупки', title:'покупки'}],
+  [/кино|театр|игр|развлеч/, {kind:'expense', category:'Досуг', subcategory:'Развлечения', title:'развлечения'}],
+  [/хобби/, {kind:'expense', category:'Досуг', subcategory:'Хобби', title:'хобби'}],
+  [/досуг/, {kind:'expense', category:'Досуг', title:'досуг'}],
+  [/зарплат|оклад|аванс/, {kind:'income', category:'Работа', subcategory:'Зарплата', title:'зарплату'}],
+  [/подработ/, {kind:'income', category:'Работа', subcategory:'Подработка', title:'подработку'}],
+  [/фриланс/, {kind:'income', category:'Работа', subcategory:'Фриланс', title:'фриланс'}],
+  [/подар/, {kind:'income', category:'Подарки', title:'подарки'}],
+  [/кэшб|кешб/, {kind:'income', category:'Возвраты', subcategory:'Кэшбэк', title:'кэшбэк'}]
+]
+function askTarget(text) {
+  const hit = askTargets.find(([rule]) => rule.test(text))
+  if (hit) return hit[1]
+  for (const [kind, groups] of Object.entries(financeCatalog)) {
+    for (const [category, children] of Object.entries(groups)) {
+      const sub = children.find(name => text.includes(foldAsk(name)))
+      if (sub) return {kind, category, subcategory: sub, title: sub.toLowerCase()}
+      if (text.includes(foldAsk(category))) return {kind, category, title: category.toLowerCase()}
+    }
+  }
+  return null
+}
+function askPeriod(text, today) {
+  if (/сегодня/.test(text)) return {start: today, end: today, label: 'сегодня'}
+  if (/вчера/.test(text)) {
+    const day = shift(today, -1)
+    return {start: day, end: day, label: 'вчера'}
+  }
+  if (/прошл[а-я]*\s+недел/.test(text)) {
+    const start = monday(shift(today, -7))
+    return {start, end: shift(start, 6), label: 'прошлую неделю'}
+  }
+  if (/недел/.test(text)) {
+    const bounds = financeBounds('week', today, today)
+    return {start: bounds.start, end: bounds.end, label: 'эту неделю'}
+  }
+  if (/прошл[а-я]*\s+месяц/.test(text)) {
+    const prev = financeBounds('month', today, today)
+    return {start: prev.prevStart, end: prev.prevEnd, label: 'прошлый месяц'}
+  }
+  const named = askMonths.find(([name]) => new RegExp(name).test(text))
+  if (named) {
+    const year = Number((text.match(/20\d\d/) || [today.slice(0, 4)])[0])
+    const start = `${year}-${String(named[1]).padStart(2, '0')}-01`
+    const bounds = financeBounds('month', start, today)
+    return {start: bounds.start, end: bounds.end, label: `${named[2]} ${year}`}
+  }
+  if (/месяц/.test(text)) {
+    const bounds = financeBounds('month', today, today)
+    return {start: bounds.start, end: bounds.end, label: 'этот месяц'}
+  }
+  if (/прошл[а-я]*\s+год/.test(text)) {
+    const year = Number(today.slice(0, 4)) - 1
+    return {start: `${year}-01-01`, end: `${year}-12-31`, label: `${year} год`}
+  }
+  const year = text.match(/20\d\d/)
+  if (year) return {start: `${year[0]}-01-01`, end: `${year[0]}-12-31` > today ? today : `${year[0]}-12-31`, label: `${year[0]} год`}
+  if (/все время|всё время|за все|за всё/.test(text)) return {start: '1900-01-01', end: today, label: 'всё время'}
+  const bounds = financeBounds('year', today, today)
+  return {start: bounds.start, end: bounds.end, label: `${today.slice(0, 4)} год`}
+}
+export function financeQuestion(text, days, today) {
+  const hay = foldAsk(text)
+  if (/(потратил|заплатил|купил|отдал)\s+\d/.test(hay) && !/(сколько|какой|какая|какие|итого)/.test(hay)) return null
+  const target = askTarget(hay)
+  if (!/(сколько|какой|какая|какие|итого|сумм)/.test(hay)) return null
+  if (!target && !/(потрат|ушло|ушел|расход|трат|заработ|доход|стоим|обошл|заплат|получ)/.test(hay)) return null
+  const kind = target?.kind || (/доход|заработ|получ|зарплат/.test(hay) && !/(потрат|расход|ушло)/.test(hay) ? 'income' : 'expense')
+  const period = askPeriod(hay, today)
+  const rows = financeRows(ledger(days), period.start, period.end).filter(row => row.inBudget && row.kind === kind)
+  const picked = rows.filter(row => {
+    if (!target) return true
+    if (target.car) return row.category === 'Транспорт' && ['Авто', 'Топливо'].includes(row.subcategory)
+    if (target.subcategory) return row.category === target.category && row.subcategory === target.subcategory
+    return row.category === target.category
+  })
+  const sum = picked.reduce((total, row) => total + row.amount, 0)
+  const title = target?.title || (kind === 'income' ? 'доходы' : 'расходы')
+  if (!picked.length) return `За ${period.label} записей про ${title} нет.`
+  const parts = target?.car || (target?.category && !target.subcategory)
+    ? financeGroups(picked, 'subcategory', kind).map(item => `${item.name}: ${rubAsk(item.amount)}`).join(' · ')
+    : ''
+  return [`За ${period.label} ${kind === 'income' ? 'по статье' : 'на'} ${title}: ${rubAsk(sum)}.`,
+    parts, `Записей: ${picked.length}.`].filter(Boolean).join('\n')
+}
+
 export function sortFinance(rows, sort) {
   const list = rows.slice()
   const dir = sort.endsWith('Asc') ? 1 : -1

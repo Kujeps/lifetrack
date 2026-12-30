@@ -200,7 +200,7 @@ function Coach({state,ask,busy}) {
   return <div className="stack"><h2>AI-коуч</h2>
     <section className="card stack">
       <h3>Что обсудим?</h3>
-      <p>{state.demo?'Деморежим: AI доступен в Telegram.':'В OpenRouter передаются вопрос, недавний диалог, цели и записи за 14 дней до выбранной даты включительно.'}</p>
+      <p>{state.demo?'Деморежим: вопросы про траты и доходы считаются здесь. Остальной AI доступен в Telegram.':'Вопросы вроде «сколько потратил на бензин за год» считаются по дневнику. Для разбора в OpenRouter передаются вопрос, недавний диалог, цели и записи за 14 дней.'}</p>
       <div className="topics">{['Разбор дня','Итоги недели','План дня','Работа и доход','Привычки'].map((v,i)=>
         <button key={v} disabled={busy} onClick={()=>ask(Object.values(prompts)[i])}>{v}</button>)}</div>
       <form className="row" onSubmit={async e=>{e.preventDefault(); if(await ask(text)) setText('')}}>
