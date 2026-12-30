@@ -5,22 +5,28 @@ import { z } from 'zod'
 import { dayKey, edit, Problem } from './store.js'
 import { financeQuestion, localDate } from './shared.js'
 import { createQuickInput } from './iphone/access.js'
+import { createCoach } from './ai.js'
 
-export function authorized(raw, config) {
-  if (!config.BOT_TOKEN || !raw) return false
+export function telegramUser(raw, config) {
+  if (!config.BOT_TOKEN || !raw) return null
   const params = new URLSearchParams(raw)
   const hash = params.get('hash')
-  if (!/^[0-9a-f]{64}$/.test(hash)) return false
+  if (!/^[0-9a-f]{64}$/.test(hash)) return null
   params.delete('hash')
   params.sort()
   const check = [...params].map(([k,v])=>`${k}=${v}`).join('\n')
   const secret = createHmac('sha256','WebAppData').update(config.BOT_TOKEN).digest()
   const expected = createHmac('sha256',secret).update(check).digest()
-  if (!timingSafeEqual(expected, Buffer.from(hash,'hex'))) return false
+  if (!timingSafeEqual(expected, Buffer.from(hash,'hex'))) return null
   const age = Date.now()/1000 - Number(params.get('auth_date'))
   try {
-    return age >= -30 && age <= 86400 && String(JSON.parse(params.get('user')).id) === config.TELEGRAM_USER_ID
-  } catch { return false }
+    const id = String(JSON.parse(params.get('user')).id)
+    return age >= -30 && age <= 86400 && /^\d+$/.test(id) ? id : null
+  } catch { return null }
+}
+
+export function authorized(raw, config) {
+  return telegramUser(raw, config) != null
 }
 
 const mime = {'.js':'text/javascript','.html':'text/html','.css':'text/css','.woff2':'font/woff2','.svg':'image/svg+xml'}
@@ -47,8 +53,9 @@ export function handler(app) {
       }
       shortcut = path==='/api/iphone/preview' || path==='/api/iphone/confirm'
       if (demo && path.startsWith('/api/iphone/')) throw new Problem('Подключение доступно только в Telegram.',403)
+      const telegramId = demo ? null : shortcut ? null : telegramUser(req.headers['x-telegram-init'],config)
       if (shortcut) iphone.requireKey(req.headers.authorization)
-      else if (!demo && !authorized(req.headers['x-telegram-init'],config))
+      else if (!demo && !telegramId)
         throw new Problem('Откройте трекер через кнопку в личном чате с ботом.',401)
       if (req.method !== 'POST' || req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') throw new Problem('Ожидается JSON',405)
       let size = 0
@@ -65,40 +72,42 @@ export function handler(app) {
           : iphone.confirm(req.headers.authorization,input)
         return res.end(JSON.stringify(result))
       }
+      const userStore = demo || !store.forUser ? store : store.forUser(telegramId)
+      const userCoach = userStore === store || userStore.userId === store.userId ? coach : createCoach(userStore, config)
       const date = dayKey.parse(input.date || localDate())
       switch(path) {
-        case '/api/iphone/pair': return res.end(JSON.stringify(iphone.pair()))
-        case '/api/iphone/revoke': iphone.revoke(); return res.end('{}')
-        case '/api/state': await store.refreshMarket().catch(()=>{}); break
+        case '/api/iphone/pair': return res.end(JSON.stringify(createQuickInput({config,store:userStore,coach:userCoach}).pair()))
+        case '/api/iphone/revoke': createQuickInput({config,store:userStore,coach:userCoach}).revoke(); return res.end('{}')
+        case '/api/state': await userStore.refreshMarket().catch(()=>{}); break
         case '/api/save': {
           const saved = edit.parse(input)
-          store.save(saved)
-          if (saved.type === 'accounts') await store.refreshMarket({force:true})
+          userStore.save(saved)
+          if (saved.type === 'accounts') await userStore.refreshMarket({force:true})
           break
         }
-        case '/api/crypto': await store.refreshMarket({force:true}); break
+        case '/api/crypto': await userStore.refreshMarket({force:true}); break
         case '/api/nutrition': {
           if (demo) throw new Problem('Оценка КБЖУ доступна в Telegram.')
-          const {value,version} = store.get('day',date)
+          const {value,version} = userStore.get('day',date)
           if (version!==input.version) throw new Problem('Меню изменилось. Обновите дневник.',409)
-          const estimate = await coach.estimate(value)
-          store.save({type:'day',date,value,version},estimate)
+          const estimate = await userCoach.estimate(value)
+          userStore.save({type:'day',date,value,version},estimate)
           break
         }
         case '/api/ask': {
           const question = z.string().trim().min(1).max(2500).parse(input.question)
-          const answer = financeQuestion(question, store.records('day','0000-01-01','9999-12-31'), date)
-          if (answer) { store.log(date, question, answer); break }
+          const answer = financeQuestion(question, userStore.records('day','0000-01-01','9999-12-31'), date)
+          if (answer) { userStore.log(date, question, answer); break }
           if (demo) throw new Problem('В деморежиме AI отключён. Откройте трекер в Telegram.')
-          await coach.ask(date, question)
+          await userCoach.ask(date, question)
           break
         }
         case '/api/export':
-          if (!demo) { await app.bot.exportFile(); return res.end('{}') }
-          return res.end(JSON.stringify({csv:store.csv()}))
+          if (!demo) { await app.bot.exportFile(telegramId, userStore); return res.end('{}') }
+          return res.end(JSON.stringify({csv:userStore.csv()}))
         default: throw new Problem('Не найдено',404)
       }
-      res.end(JSON.stringify({...store.snapshot(date),demo}))
+      res.end(JSON.stringify({...userStore.snapshot(date),demo}))
     } catch(e) {
       const invalid = e instanceof z.ZodError || e instanceof SyntaxError
       res.statusCode = e instanceof Problem ? e.status : invalid ? 400 : 500

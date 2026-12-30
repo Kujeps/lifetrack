@@ -2,6 +2,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { readFile } from 'node:fs/promises'
 import { activities, feelings, financeCatalog, financeQuestion, localDate, localTime, mealLabels, missing, monday, payLabels, products, prompts } from './shared.js'
 import { Problem } from './store.js'
+import { createCoach } from './ai.js'
 
 const commands = {
   start:'Открыть трекер', ai:'Разбор дня или вопрос коучу', week:'Цели недели, месяца и года',
@@ -38,78 +39,89 @@ export function createBot(store, coach, config) {
     if (!response.ok) throw new Problem(`Telegram: ${method} (${response.status})`,502)
     return (await response.json()).result
   }
-  const send = (text,reply_markup) => call('sendMessage',{chat_id:owner,text,reply_markup})
-  const allDays = () => store.records('day','0000-01-01','9999-12-31')
-  async function replyFinance(date, text) {
-    const answer = financeQuestion(text, allDays(), date)
-    if (!answer) return false
-    store.log(date, text, answer)
-    await send(answer, keyboard)
-    return true
-  }
-  async function respond(date,question) {
-    if (await replyFinance(date, question)) return
-    const answer = await coach.ask(date,question)
-    for (let i=0;i<answer.length;i+=3900) await send(answer.slice(i,i+3900))
-  }
-  async function propose(date,transcript,values) {
-    if (!values.length) return respond(date,transcript)
-    for(const [i,value] of values.entries()) {
-      const id = store.draft(date,value)
-      const buttons = [[{text:'Записать',callback_data:`save:${id}`},{text:'Отмена',callback_data:`cancel:${id}`}]]
-      if(value.kind==='expense' || value.kind==='income') {
-        const list = Object.keys(financeCatalog[value.kind])
-        for (let start=0; start<list.length; start+=3)
-          buttons.push(list.slice(start,start+3).map((text,j)=>({text,callback_data:`cat${start+j}:${id}`})))
-      }
-      const hint = value.kind==='expense' || value.kind==='income' ? '\nКатегория уже подобрана. Можно выбрать другую кнопкой ниже.' : ''
-      const source = i===0 ? `«${transcript.slice(0,1000)}»\n\n` : ''
-      await send(`${source}${date} · ${i+1}/${values.length}\n${describe(value)}\nЗаписать?${hint}`,{inline_keyboard:buttons})
+  const coachFor = userStore => !store.userId || userStore.userId === store.userId ? coach : createCoach(userStore, config)
+  function session(userStore, chatId) {
+    const userCoach = coachFor(userStore)
+    const send = (text,reply_markup) => call('sendMessage',{chat_id:chatId,text,reply_markup})
+    const allDays = () => userStore.records('day','0000-01-01','9999-12-31')
+    async function replyFinance(date, text) {
+      const answer = financeQuestion(text, allDays(), date)
+      if (!answer) return false
+      userStore.log(date, text, answer)
+      await send(answer, keyboard)
+      return true
     }
-  }
-  async function exportFile() {
-    const form = new FormData()
-    form.set('chat_id',String(owner))
-    form.set('document',new Blob([store.csv()],{type:'text/csv'}),`life-${localDate()}.csv`)
-    await call('sendDocument',form)
-  }
-  async function sendShortcut() {
-    const bytes = await readFile(new URL('./iphone/Жизнь.shortcut',import.meta.url))
-    const form = new FormData()
-    form.set('chat_id',String(owner))
-    form.set('document',new Blob([bytes],{type:'application/octet-stream'}),'Жизнь.shortcut')
-    form.set('caption',`1. Открой трекер → Настройки → Кнопка действия. Создай и скопируй подключение.
+    async function respond(date,question) {
+      if (await replyFinance(date, question)) return
+      const answer = await userCoach.ask(date,question)
+      for (let i=0;i<answer.length;i+=3900) await send(answer.slice(i,i+3900))
+    }
+    async function propose(date,transcript,values) {
+      if (!values.length) return respond(date,transcript)
+      for(const [i,value] of values.entries()) {
+        const id = userStore.draft(date,value)
+        const buttons = [[{text:'Записать',callback_data:`save:${id}`},{text:'Отмена',callback_data:`cancel:${id}`}]]
+        if(value.kind==='expense' || value.kind==='income') {
+          const list = Object.keys(financeCatalog[value.kind])
+          for (let start=0; start<list.length; start+=3)
+            buttons.push(list.slice(start,start+3).map((text,j)=>({text,callback_data:`cat${start+j}:${id}`})))
+        }
+        const hint = value.kind==='expense' || value.kind==='income' ? '\nКатегория уже подобрана. Можно выбрать другую кнопкой ниже.' : ''
+        const source = i===0 ? `«${transcript.slice(0,1000)}»\n\n` : ''
+        await send(`${source}${date} · ${i+1}/${values.length}\n${describe(value)}\nЗаписать?${hint}`,{inline_keyboard:buttons})
+      }
+    }
+    async function exportFile() {
+      const form = new FormData()
+      form.set('chat_id',String(chatId))
+      form.set('document',new Blob([userStore.csv()],{type:'text/csv'}),`life-${localDate()}.csv`)
+      await call('sendDocument',form)
+    }
+    async function sendShortcut() {
+      const bytes = await readFile(new URL('./iphone/Жизнь.shortcut',import.meta.url))
+      const form = new FormData()
+      form.set('chat_id',String(chatId))
+      form.set('document',new Blob([bytes],{type:'application/octet-stream'}),'Жизнь.shortcut')
+      form.set('caption',`1. Открой трекер → Настройки → Кнопка действия. Создай и скопируй подключение.
 2. Открой файл на iPhone и вставь строку при добавлении команды. Если файл не открылся, сохрани в «Файлы» → «На iPhone» и открой оттуда.
 3. Настройки iPhone → Кнопка действия → Быстрые команды → Жизнь.
 
 Удерживай кнопку и выбери «Голосом» или «Текстом». Говори до конца фразы и нажми стоп. В окне «Распознано» нажми «Да, отправить» или «Изменить». Потом проверь запись и нажми OK. Не пересылай настроенную команду.`)
-    form.set('reply_markup',JSON.stringify(keyboard))
-    return call('sendDocument',form)
+      form.set('reply_markup',JSON.stringify(keyboard))
+      return call('sendDocument',form)
+    }
+    return {userStore, userCoach, send, replyFinance, respond, propose, exportFile, sendShortcut}
+  }
+  async function exportFile(chatId = owner, userStore = store) {
+    return session(userStore, Number(chatId) || chatId).exportFile()
   }
   async function handle(update) {
     const cb = update.callback_query
     const msg = cb?.message ?? update.message
-    if (msg?.chat?.type !== 'private' || msg.chat.id !== owner || (cb || msg).from?.id !== owner) return
+    const fromId = (cb || msg)?.from?.id
+    if (msg?.chat?.type !== 'private' || !fromId || msg.chat.id !== fromId) return
+    const userStore = store.forUser ? store.forUser(String(fromId)) : store
+    const {userCoach, send, replyFinance, respond, propose, exportFile: exportOwn, sendShortcut} = session(userStore, fromId)
     if (cb) {
       const [mode,id] = cb.data.split(':')
       await call('answerCallbackQuery',{callback_query_id:cb.id})
-      const draft = store.getDraft(id)
+      const draft = userStore.getDraft(id)
       const list = Object.keys(financeCatalog[draft?.kind] || financeCatalog.expense)
       const category = /^cat\d+$/.test(mode) ? list[Number(mode.slice(3))] : undefined
       const accepted = mode === 'save' || !!category
-      if (accepted && draft?.kind === 'crypto_trade') await store.refreshMarket({addresses:false, force:true}).catch(()=>{})
-      store.resolve(id,accepted,category)
+      if (accepted && draft?.kind === 'crypto_trade') await userStore.refreshMarket({addresses:false, force:true}).catch(()=>{})
+      userStore.resolve(id,accepted,category)
       let note = ''
       if (accepted && draft?.kind?.startsWith('crypto_')) {
-        try { await store.refreshMarket({addresses: draft.kind==='crypto_sync' || draft.kind==='crypto_address', force:true}) }
+        try { await userStore.refreshMarket({addresses: draft.kind==='crypto_sync' || draft.kind==='crypto_address', force:true}) }
         catch (error) { note = `\n${error.message || 'Не удалось сверить баланс.'}` }
       }
       if (accepted && draft?.kind === 'crypto_trade') {
-        const wallet = store.get('accounts').value.wallets.find(item => item.id === draft.wallet || item.name.toLowerCase() === String(draft.wallet).toLowerCase())
+        const wallet = userStore.get('accounts').value.wallets.find(item => item.id === draft.wallet || item.name.toLowerCase() === String(draft.wallet).toLowerCase())
         const coin = wallet?.coins.find(item => item.asset === draft.asset)
         if (coin) note += `\nНа ${wallet.name}: ${coin.amount} ${draft.asset}. Если конвертация дала другое количество, напишите: купил ${draft.asset} на ${draft.spend || 'сумму'} получил точное число.`
       }
-      return call('editMessageText',{chat_id:owner,message_id:msg.message_id,
+      return call('editMessageText',{chat_id:fromId,message_id:msg.message_id,
         text:`${msg.text.split('\nЗаписать?')[0]}\n\n${accepted?'✓ Записано':'Отменено'}${category?' · '+category:''}${note}`})
     }
     const date = localDate()
@@ -120,9 +132,9 @@ export function createBot(store, coach, config) {
       if (!res.ok) throw new Problem('Не удалось загрузить голосовое.')
       const spoken = new Date(msg.date*1000)
       const audio = Buffer.from(await res.arrayBuffer())
-      const transcript = await coach.hear(audio)
+      const transcript = await userCoach.hear(audio)
       if (await replyFinance(localDate(spoken), transcript)) return
-      return propose(localDate(spoken),transcript,await coach.parseEntries(transcript,localTime(spoken)))
+      return propose(localDate(spoken),transcript,await userCoach.parseEntries(transcript,localTime(spoken)))
     }
     if (!msg.text) return send('Пришлите текст или голосовое сообщение.',keyboard)
     const [cmd,...rest] = msg.text.trim().split(/\s+/)
@@ -130,15 +142,15 @@ export function createBot(store, coach, config) {
       case '/start': return send('Привет! Это «Жизнь» — твой дневник и AI-коуч.\n\nЗаполняй день в трекере, задавай вопросы здесь или отправь голосовое: «Потратил 450 на продукты». Покажу запись для подтверждения.\n\nДля анализа записи и голосовые передаются в OpenRouter.',keyboard)
       case '/week': {
         const block = (title, list) => `${title}\n`+(list.map(g=>`${g.done?'✓':'○'} ${g.text}`).join('\n') || 'Пока нет целей.')
-        return send([block('Цели недели', store.get('goals',date).value), block('Цели месяца', store.get('monthGoals',date).value), block('Цели года', store.get('yearGoals',date).value)].join('\n\n'),keyboard)
+        return send([block('Цели недели', userStore.get('goals',date).value), block('Цели месяца', userStore.get('monthGoals',date).value), block('Цели года', userStore.get('yearGoals',date).value)].join('\n\n'),keyboard)
       }
-      case '/export': return exportFile()
+      case '/export': return exportOwn()
       case '/iphone': return sendShortcut()
     }
     if (!cmd.startsWith('/')) {
       const sent = msg.date ? new Date(msg.date*1000) : new Date()
       if (await replyFinance(localDate(sent), msg.text)) return
-      return propose(localDate(sent),msg.text,await coach.parseEntries(msg.text,localTime(sent)))
+      return propose(localDate(sent),msg.text,await userCoach.parseEntries(msg.text,localTime(sent)))
     }
     const q = cmd === '/ai' ? rest.join(' ') || prompts.day :
       ({'/review':prompts.week,'/work':prompts.work,'/plan':prompts.plan,'/habits':prompts.habits})[cmd] || msg.text
@@ -147,6 +159,7 @@ export function createBot(store, coach, config) {
   let notifying = false
   async function remind(now = new Date()) {
     if(notifying) return
+    const {send, respond} = session(store, owner)
     const {enabled,time,weekly} = store.get('settings').value
     const date = localDate(now)
     notifying=true
@@ -181,7 +194,8 @@ export function createBot(store, coach, config) {
         for (const update of updates) {
           try { await handle(update) }
           catch (e) {
-            await send(e instanceof Problem ? e.message : 'Ошибка обработки. Повторите запрос или проверьте настройки.').catch(()=>{})
+            const chatId = (update.callback_query?.from ?? update.message?.from)?.id
+            if (chatId) await call('sendMessage',{chat_id:chatId,text:e instanceof Problem ? e.message : 'Ошибка обработки. Повторите запрос или проверьте настройки.'}).catch(()=>{})
           }
           store.setMeta('offset',update.update_id+1)
         }

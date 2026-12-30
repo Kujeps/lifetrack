@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
-import { authorized } from '../api.js'
+import { authorized, telegramUser } from '../api.js'
 import { dayKey, openStore } from '../store.js'
 import { localDate, monday, shift, summary, mealsFor, stepMeals, ledger, financeBounds, financeRows, financeTotals, financeTree, financeQuestion, sortFinance, classifyMoney, defaultAccounts, accountTotal, accountGroups, parseCrypto, applyCrypto, fromUnits, detectChain, walletAddresses, investValue, normalizeAccounts, paySource, startWork, finishWork, workMinutes, formatWork, blankDay } from '../shared.js'
 import { createBot, describe } from '../bot.js'
@@ -21,11 +21,16 @@ function signed(id, age=0) {
   params.set('hash',hash)
   return params.toString()
 }
-test('Вход только для владельца и только по актуальным подписанным данным',()=>{
+test('Вход по актуальной подписи Telegram, ID берётся из подписанных данных',()=>{
   assert.equal(authorized(signed(123),config),true)
-  assert.equal(authorized(signed(456),config),false)
+  assert.equal(authorized(signed(456),config),true)
+  assert.equal(telegramUser(signed(456),config),'456')
   assert.equal(authorized(signed(123,86401),config),false)
   assert.equal(authorized('',config),false)
+  const tampered = new URLSearchParams(signed(123))
+  tampered.set('user', JSON.stringify({id:456}))
+  assert.equal(authorized(tampered.toString(),config),false)
+  assert.equal(telegramUser(tampered.toString(),config),null)
 })
 test('Границы дат, ограничение целей и версия при одновременном вводе',t=>{
   const db = fixture(t)
@@ -343,6 +348,11 @@ test('Бот: команды, голосовое → распознавание 
   await send({text:'/start',from:{id:456}})
   await send({text:'/start',chat:{...chat,type:'group'}})
   assert.equal(telegram.length,0)
+  await bot.handle({message:{text:'/start',chat:{id:456,type:'private'},from:{id:456}}})
+  assert.equal(telegram.at(-1)[1].chat_id,456)
+  db.forUser('456').applyEntries(date,[{kind:'note',text:'чужая заметка'}])
+  assert.equal(db.get('day',date).version,0)
+  assert.equal(db.forUser('456').get('day',date).value.notes,'чужая заметка')
   await send({text:'/start'})
   assert.equal(telegram.at(-1)[1].reply_markup.inline_keyboard[0][0].web_app.url,config.WEBAPP_URL)
   await send({text:'/week'})
